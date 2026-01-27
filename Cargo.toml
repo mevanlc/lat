@@ -1,0 +1,17 @@
+[package]
+name = "lat"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+memchr = "2"
+thiserror = "2"
+terminal_size = "0.4"
+unicode-width = "0.2"
+libc = "0.2"
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"

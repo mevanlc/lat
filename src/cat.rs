@@ -1,0 +1,487 @@
+use crate::line_range::RangeSet;
+use memchr::memchr2;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, ErrorKind, Read, Write};
+use std::path::Path;
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub enum NumberingMode {
+    None,
+    NonEmpty,
+    All,
+}
+
+pub struct OutputOptions {
+    pub number: NumberingMode,
+    pub squeeze_blank: bool,
+    pub show_tabs: bool,
+    pub show_ends: bool,
+    pub show_nonprint: bool,
+}
+
+impl OutputOptions {
+    fn tab(&self) -> &'static str {
+        if self.show_tabs { "^I" } else { "\t" }
+    }
+
+    fn end_of_line(&self) -> &'static str {
+        if self.show_ends { "$\n" } else { "\n" }
+    }
+
+    pub fn can_write_fast(&self) -> bool {
+        !(self.show_tabs
+            || self.show_nonprint
+            || self.show_ends
+            || self.squeeze_blank
+            || self.number != NumberingMode::None)
+    }
+}
+
+// Line number stored as ASCII bytes for fast formatting.
+// Buffer is initialized to "     1\t" and incremented in-place.
+const LINE_NUMBER_BUF_SIZE: usize = 32;
+
+struct LineNumber {
+    buf: [u8; LINE_NUMBER_BUF_SIZE],
+    print_start: usize,
+    num_start: usize,
+    num_end: usize,
+}
+
+impl LineNumber {
+    fn new() -> Self {
+        let mut buf = [b' '; LINE_NUMBER_BUF_SIZE];
+        let init = b"     1\t";
+        let print_start = buf.len() - init.len();
+        let num_start = buf.len() - 2;
+        let num_end = buf.len() - 1;
+        buf[print_start..].copy_from_slice(init);
+        Self {
+            buf,
+            print_start,
+            num_start,
+            num_end,
+        }
+    }
+
+    fn set(&mut self, n: usize) {
+        // Reset buffer and write number + tab
+        self.buf = [b' '; LINE_NUMBER_BUF_SIZE];
+        let s = format!("{n}\t");
+        let start = self.buf.len() - s.len();
+        self.buf[start..].copy_from_slice(s.as_bytes());
+        self.print_start = start;
+        self.num_start = self.buf.len() - s.len() + s.len() - 1 - count_digits(n);
+        self.num_end = self.buf.len() - 1;
+    }
+
+    fn increment(&mut self) {
+        fast_inc_one(&mut self.buf, &mut self.num_start, self.num_end);
+        self.print_start = self.print_start.min(self.num_start);
+    }
+
+    fn write(&self, writer: &mut impl Write) -> io::Result<()> {
+        writer.write_all(&self.buf[self.print_start..])
+    }
+}
+
+fn count_digits(mut n: usize) -> usize {
+    if n == 0 {
+        return 1;
+    }
+    let mut count = 0;
+    while n > 0 {
+        count += 1;
+        n /= 10;
+    }
+    count
+}
+
+// Increment an ASCII decimal number stored in buf[num_start..num_end].
+// Adapted from uucore's fast_inc_one.
+fn fast_inc_one(buf: &mut [u8], num_start: &mut usize, num_end: usize) {
+    let mut i = num_end - 1;
+    loop {
+        if buf[i] < b'9' {
+            buf[i] += 1;
+            return;
+        }
+        buf[i] = b'0';
+        if i == *num_start {
+            // Need more digits
+            if *num_start == 0 {
+                // Buffer full — extremely unlikely
+                return;
+            }
+            *num_start -= 1;
+            buf[*num_start] = b'1';
+            return;
+        }
+        i -= 1;
+    }
+}
+
+pub struct OutputState {
+    line_number: LineNumber,
+    at_line_start: bool,
+    skipped_carriage_return: bool,
+    one_blank_kept: bool,
+    /// Current line in the file (1-based). Tracks original position for range filtering.
+    file_line: usize,
+}
+
+impl OutputState {
+    pub fn new() -> Self {
+        Self {
+            line_number: LineNumber::new(),
+            at_line_start: true,
+            skipped_carriage_return: false,
+            one_blank_kept: false,
+            file_line: 0,
+        }
+    }
+
+    /// Reset per-file state (file_line counter), keep cross-file state (line_number etc.)
+    pub fn new_file(&mut self) {
+        self.file_line = 0;
+    }
+}
+
+enum InputType {
+    Directory,
+    File,
+    StdIn,
+    #[cfg(unix)]
+    Socket,
+}
+
+fn get_input_type(path: &Path) -> io::Result<InputType> {
+    if path == Path::new("-") {
+        return Ok(InputType::StdIn);
+    }
+    let md = fs::metadata(path)?;
+    let ft = md.file_type();
+    if ft.is_dir() {
+        Ok(InputType::Directory)
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            if ft.is_socket() {
+                return Ok(InputType::Socket);
+            }
+        }
+        Ok(InputType::File)
+    }
+}
+
+pub fn cat_path(
+    path: &Path,
+    options: &OutputOptions,
+    state: &mut OutputState,
+    ranges: Option<&RangeSet>,
+    writer: &mut impl Write,
+) -> Result<(), String> {
+    state.new_file();
+    let result = match get_input_type(path) {
+        Ok(InputType::StdIn) => {
+            let stdin = io::stdin();
+            cat_reader(stdin.lock(), options, state, ranges, false, writer)
+        }
+        Ok(InputType::Directory) => {
+            return Err(format!("{}: Is a directory", path.display()));
+        }
+        #[cfg(unix)]
+        Ok(InputType::Socket) => {
+            return Err(format!(
+                "{}: No such device or address",
+                path.display()
+            ));
+        }
+        Ok(InputType::File) => match File::open(path) {
+            Ok(f) => cat_reader(f, options, state, ranges, false, writer),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        },
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    result.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn cat_reader<R: Read>(
+    mut reader: R,
+    options: &OutputOptions,
+    state: &mut OutputState,
+    ranges: Option<&RangeSet>,
+    _is_interactive: bool,
+    writer: &mut impl Write,
+) -> io::Result<()> {
+    let has_ranges = ranges.is_some();
+    if options.can_write_fast() && !has_ranges {
+        write_fast(&mut reader, writer)
+    } else {
+        write_lines(&mut reader, options, state, ranges, writer)
+    }
+}
+
+fn write_fast(reader: &mut impl Read, writer: &mut impl Write) -> io::Result<()> {
+    let mut buf = [0u8; 1024 * 64];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => writer.write_all(&buf[..n])?,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
+fn write_lines(
+    reader: &mut impl Read,
+    options: &OutputOptions,
+    state: &mut OutputState,
+    ranges: Option<&RangeSet>,
+    writer: &mut impl Write,
+) -> io::Result<()> {
+    let mut in_buf = [0u8; 1024 * 31];
+
+    loop {
+        let n = match reader.read(&mut in_buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let buf = &in_buf[..n];
+        let mut pos = 0;
+
+        while pos < n {
+            // Handle newline
+            if buf[pos] == b'\n' {
+                state.file_line += 1;
+
+                if let Some(rs) = ranges {
+                    if !rs.contains(state.file_line) {
+                        pos += 1;
+                        state.at_line_start = true;
+                        continue;
+                    }
+                    // For -n with ranges: set line_number to match file position
+                    if options.number != NumberingMode::None && state.at_line_start {
+                        state.line_number.set(state.file_line);
+                    }
+                }
+
+                write_new_line(writer, options, state)?;
+                state.at_line_start = true;
+                pos += 1;
+                continue;
+            }
+
+            // Non-newline: if at line start, this is the beginning of a content line
+            if state.at_line_start {
+                state.file_line += 1;
+
+                if let Some(rs) = ranges {
+                    if !rs.contains(state.file_line) {
+                        // Skip to next newline
+                        pos = skip_to_newline(buf, pos);
+                        state.at_line_start = true;
+                        continue;
+                    }
+                    // Set line number to file position for range mode
+                    if options.number != NumberingMode::None {
+                        state.line_number.set(state.file_line);
+                    }
+                }
+            }
+
+            if state.skipped_carriage_return {
+                writer.write_all(b"\r")?;
+                state.skipped_carriage_return = false;
+                state.at_line_start = false;
+            }
+            state.one_blank_kept = false;
+            if state.at_line_start && options.number != NumberingMode::None {
+                if !ranges.is_some() {
+                    // Normal mode: sequential numbering
+                    state.line_number.write(writer)?;
+                    state.line_number.increment();
+                } else {
+                    // Range mode: already set by set()
+                    state.line_number.write(writer)?;
+                }
+            }
+
+            // Print to end of line or end of buffer
+            let offset = write_end(writer, &buf[pos..], options)?;
+
+            if offset + pos == buf.len() {
+                state.at_line_start = false;
+                break;
+            }
+            if buf[pos + offset] == b'\r' {
+                state.skipped_carriage_return = true;
+            } else {
+                debug_assert_eq!(buf[pos + offset], b'\n');
+                writer.write_all(options.end_of_line().as_bytes())?;
+                state.at_line_start = true;
+            }
+            pos += offset + 1;
+        }
+        writer.flush()?;
+    }
+
+    Ok(())
+}
+
+/// Skip past the next newline (or to end of buffer), return next position
+fn skip_to_newline(buf: &[u8], from: usize) -> usize {
+    for i in from..buf.len() {
+        if buf[i] == b'\n' {
+            return i + 1;
+        }
+    }
+    buf.len()
+}
+
+fn write_new_line(
+    writer: &mut impl Write,
+    options: &OutputOptions,
+    state: &mut OutputState,
+) -> io::Result<()> {
+    if state.skipped_carriage_return {
+        if options.show_ends {
+            writer.write_all(b"^M")?;
+        } else {
+            writer.write_all(b"\r")?;
+        }
+        state.skipped_carriage_return = false;
+        writer.write_all(options.end_of_line().as_bytes())?;
+        return Ok(());
+    }
+    if !state.at_line_start || !options.squeeze_blank || !state.one_blank_kept {
+        state.one_blank_kept = true;
+        if state.at_line_start && options.number == NumberingMode::All {
+            state.line_number.write(writer)?;
+            state.line_number.increment();
+        }
+        writer.write_all(options.end_of_line().as_bytes())?;
+    }
+    Ok(())
+}
+
+fn write_end(
+    writer: &mut impl Write,
+    in_buf: &[u8],
+    options: &OutputOptions,
+) -> io::Result<usize> {
+    if options.show_nonprint {
+        write_nonprint_to_end(in_buf, writer, options.tab().as_bytes())
+    } else if options.show_tabs {
+        write_tab_to_end(in_buf, writer)
+    } else {
+        write_to_end(in_buf, writer)
+    }
+}
+
+fn write_to_end(in_buf: &[u8], writer: &mut impl Write) -> io::Result<usize> {
+    match memchr2(b'\n', b'\r', in_buf) {
+        Some(p) => {
+            writer.write_all(&in_buf[..p])?;
+            Ok(p)
+        }
+        None => {
+            writer.write_all(in_buf)?;
+            Ok(in_buf.len())
+        }
+    }
+}
+
+fn write_tab_to_end(mut in_buf: &[u8], writer: &mut impl Write) -> io::Result<usize> {
+    let mut count = 0;
+    loop {
+        match in_buf
+            .iter()
+            .position(|c| *c == b'\n' || *c == b'\t' || *c == b'\r')
+        {
+            Some(p) => {
+                writer.write_all(&in_buf[..p])?;
+                if in_buf[p] == b'\t' {
+                    writer.write_all(b"^I")?;
+                    in_buf = &in_buf[p + 1..];
+                    count += p + 1;
+                } else {
+                    return Ok(count + p);
+                }
+            }
+            None => {
+                writer.write_all(in_buf)?;
+                return Ok(in_buf.len() + count);
+            }
+        }
+    }
+}
+
+fn write_nonprint_to_end(
+    in_buf: &[u8],
+    writer: &mut impl Write,
+    tab: &[u8],
+) -> io::Result<usize> {
+    let mut count = 0;
+    for byte in in_buf.iter().copied() {
+        if byte == b'\n' {
+            break;
+        }
+        match byte {
+            9 => writer.write_all(tab),
+            0..=8 | 10..=31 => writer.write_all(&[b'^', byte + 64]),
+            32..=126 => writer.write_all(&[byte]),
+            127 => writer.write_all(b"^?"),
+            128..=159 => writer.write_all(&[b'M', b'-', b'^', byte - 64]),
+            160..=254 => writer.write_all(&[b'M', b'-', byte - 128]),
+            _ => writer.write_all(b"M-^?"),
+        }?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Run cat on all files, writing to stdout. Returns error strings.
+pub fn cat_files(
+    files: &[std::path::PathBuf],
+    options: &OutputOptions,
+    ranges: Option<&RangeSet>,
+    delimiter: Option<&crate::template::Template>,
+    absolute_paths: bool,
+    path_separator: Option<&str>,
+    terminal_width: Option<usize>,
+) -> Vec<String> {
+    let stdout = io::stdout();
+    let mut writer = BufWriter::with_capacity(32 * 1024, stdout.lock());
+    let mut state = OutputState::new();
+    let mut errors = Vec::new();
+
+    for path in files {
+        // Render delimiter before file content
+        if let Some(tmpl) = delimiter {
+            let rendered = tmpl.render(path, absolute_paths, path_separator, terminal_width);
+            if let Err(e) = writer.write_all(rendered.as_bytes()) {
+                errors.push(format!("{e}"));
+                continue;
+            }
+        }
+
+        if let Err(msg) = cat_path(path, options, &mut state, ranges, &mut writer) {
+            errors.push(msg);
+        }
+    }
+
+    if state.skipped_carriage_return {
+        let _ = writer.write_all(b"\r");
+    }
+    let _ = writer.flush();
+
+    errors
+}

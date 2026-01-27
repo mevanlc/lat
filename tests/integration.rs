@@ -1,0 +1,1090 @@
+use assert_cmd::Command;
+use predicates::prelude::*;
+use std::io::Write;
+use tempfile::NamedTempFile;
+
+fn lat() -> Command {
+    Command::cargo_bin("lat").unwrap()
+}
+
+fn temp_file(content: &str) -> NamedTempFile {
+    let mut f = NamedTempFile::new().unwrap();
+    f.write_all(content.as_bytes()).unwrap();
+    f.flush().unwrap();
+    f
+}
+
+fn temp_file_bytes(content: &[u8]) -> NamedTempFile {
+    let mut f = NamedTempFile::new().unwrap();
+    f.write_all(content).unwrap();
+    f.flush().unwrap();
+    f
+}
+
+// The alpha.txt fixture from coreutils
+const ALPHA: &str = "abcde\nfghij\nklmno\npqrst\nuvwxyz\n";
+const NONEWLINE: &str = "text without a trailing newline";
+
+/// Generate the 256.txt fixture: bytes 0x00..=0xFF (byte 0x0A is the natural newline)
+fn fixture_256() -> Vec<u8> {
+    (0..=255u8).collect()
+}
+
+// ===========================================================================
+// Adapted from coreutils tests/by-util/test_cat.rs
+// Tests that require uutests-specific features (set_stdout, run_no_wait,
+// close_stdout, limit(), fixtures directory) are adapted where feasible
+// and noted as skipped where not.
+// ===========================================================================
+
+// -- test_output_simple --
+#[test]
+fn gnu_output_simple() {
+    let f = temp_file(ALPHA);
+    lat().arg(f.path()).assert().success().stdout(ALPHA);
+}
+
+// -- test_no_options (file arg and stdin) --
+#[test]
+fn gnu_no_options_empty() {
+    let f = temp_file("");
+    lat().arg(f.path()).assert().success().stdout("");
+    lat().write_stdin("").assert().success().stdout("");
+}
+
+#[test]
+fn gnu_no_options_alpha() {
+    let f = temp_file(ALPHA);
+    lat().arg(f.path()).assert().success().stdout(ALPHA);
+    lat().write_stdin(ALPHA).assert().success().stdout(ALPHA);
+}
+
+#[test]
+fn gnu_no_options_nonewline() {
+    let f = temp_file(NONEWLINE);
+    lat().arg(f.path()).assert().success().stdout(NONEWLINE);
+    lat()
+        .write_stdin(NONEWLINE)
+        .assert()
+        .success()
+        .stdout(NONEWLINE);
+}
+
+// -- test_no_options_big_input --
+#[test]
+fn gnu_no_options_big_input() {
+    for n in [
+        0, 1, 42,
+        16 * 1024 - 7,
+        16 * 1024 - 1,
+        16 * 1024,
+        16 * 1024 + 1,
+        16 * 1024 + 3,
+        32 * 1024,
+        64 * 1024,
+        80 * 1024,
+        96 * 1024,
+        112 * 1024,
+        128 * 1024,
+    ] {
+        let data: Vec<u8> = (0..n).map(|i| (i % 256) as u8).collect();
+        let f = temp_file_bytes(&data);
+        lat()
+            .arg(f.path())
+            .assert()
+            .success()
+            .stdout(predicates::ord::eq(data));
+    }
+}
+
+// -- test_directory --
+#[test]
+fn gnu_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    lat()
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Is a directory"));
+}
+
+// -- test_directory_and_file --
+#[test]
+fn gnu_directory_and_file() {
+    let dir = tempfile::tempdir().unwrap();
+    // With alpha content
+    let f = temp_file(ALPHA);
+    lat()
+        .arg(dir.path())
+        .arg(f.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Is a directory"))
+        .stdout(ALPHA);
+    // With empty content
+    let f2 = temp_file("");
+    lat()
+        .arg(dir.path())
+        .arg(f2.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Is a directory"))
+        .stdout("");
+    // With nonewline content
+    let f3 = temp_file(NONEWLINE);
+    lat()
+        .arg(dir.path())
+        .arg(f3.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Is a directory"))
+        .stdout(NONEWLINE);
+}
+
+// -- test_three_directories_and_file_and_stdin --
+#[test]
+#[cfg(unix)]
+fn gnu_three_directories_and_file_and_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    let d1 = dir.path().join("d1");
+    let d2 = dir.path().join("d2");
+    let d3 = dir.path().join("d3");
+    std::fs::create_dir(&d1).unwrap();
+    std::fs::create_dir(&d2).unwrap();
+    std::fs::create_dir(&d3).unwrap();
+
+    let alpha_f = temp_file(ALPHA);
+    let nonewline_f = temp_file(NONEWLINE);
+
+    lat()
+        .arg(&d1)
+        .arg(alpha_f.path())
+        .arg("-")
+        .arg("/nonexistent_file_for_test_xyz")
+        .arg(nonewline_f.path())
+        .arg(&d2)
+        .arg(&d3)
+        .write_stdin("stdout bytes")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Is a directory"))
+        .stderr(predicate::str::contains("No such file"))
+        .stdout(predicate::str::contains("abcde"))
+        .stdout(predicate::str::contains("stdout bytes"))
+        .stdout(predicate::str::contains(NONEWLINE));
+}
+
+// -- test_output_multi_files_print_all_chars --
+#[test]
+fn gnu_output_multi_files_print_all_chars() {
+    let alpha_f = temp_file(ALPHA);
+    let data_256 = fixture_256();
+    let f256 = temp_file_bytes(&data_256);
+
+    let expected = "     1\tabcde$\n     2\tfghij$\n     3\tklmno$\n     4\tpqrst$\n     \
+         5\tuvwxyz$\n     6\t^@^A^B^C^D^E^F^G^H^I$\n     \
+         7\t^K^L^M^N^O^P^Q^R^S^T^U^V^W^X^Y^Z^[^\\^]^^^_ \
+         !\"#$%&'()*+,-./0123456789:;\
+         <=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~^?M-^@M-^AM-^\
+         BM-^CM-^DM-^EM-^FM-^GM-^HM-^IM-^JM-^KM-^LM-^MM-^NM-^OM-^PM-^QM-^RM-^SM-^TM-^UM-^V\
+         M-^WM-^XM-^YM-^ZM-^[M-^\\M-^]M-^^M-^_M- \
+         M-!M-\"M-#M-$M-%M-&M-'M-(M-)M-*M-+M-,M--M-.M-/M-0M-1M-2M-3M-4M-5M-6M-7M-8M-9M-:\
+         M-;M-<M-=M->M-?M-@M-AM-BM-CM-DM-EM-FM-GM-HM-IM-JM-KM-LM-MM-NM-OM-PM-QM-RM-SM-TM-U\
+         M-VM-WM-XM-YM-ZM-[M-\\M-]M-^M-_M-`M-aM-bM-cM-dM-eM-fM-gM-hM-iM-jM-kM-lM-mM-nM-oM-\
+         pM-qM-rM-sM-tM-uM-vM-wM-xM-yM-zM-{M-|M-}M-~M-^?";
+
+    lat()
+        .arg(alpha_f.path())
+        .arg(f256.path())
+        .args(["-A", "-n"])
+        .assert()
+        .success()
+        .stdout(expected);
+}
+
+// -- test_output_multi_files_print_all_chars_repeated (duplicate flags) --
+#[test]
+fn gnu_output_multi_files_print_all_chars_repeated() {
+    let alpha_f = temp_file(ALPHA);
+    let data_256 = fixture_256();
+    let f256 = temp_file_bytes(&data_256);
+
+    let expected = "     1\tabcde$\n     2\tfghij$\n     3\tklmno$\n     4\tpqrst$\n     \
+         5\tuvwxyz$\n     6\t^@^A^B^C^D^E^F^G^H^I$\n     \
+         7\t^K^L^M^N^O^P^Q^R^S^T^U^V^W^X^Y^Z^[^\\^]^^^_ \
+         !\"#$%&'()*+,-./0123456789:;\
+         <=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~^?M-^@M-^AM-^\
+         BM-^CM-^DM-^EM-^FM-^GM-^HM-^IM-^JM-^KM-^LM-^MM-^NM-^OM-^PM-^QM-^RM-^SM-^TM-^UM-^V\
+         M-^WM-^XM-^YM-^ZM-^[M-^\\M-^]M-^^M-^_M- \
+         M-!M-\"M-#M-$M-%M-&M-'M-(M-)M-*M-+M-,M--M-.M-/M-0M-1M-2M-3M-4M-5M-6M-7M-8M-9M-:\
+         M-;M-<M-=M->M-?M-@M-AM-BM-CM-DM-EM-FM-GM-HM-IM-JM-KM-LM-MM-NM-OM-PM-QM-RM-SM-TM-U\
+         M-VM-WM-XM-YM-ZM-[M-\\M-]M-^M-_M-`M-aM-bM-cM-dM-eM-fM-gM-hM-iM-jM-kM-lM-mM-nM-oM-\
+         pM-qM-rM-sM-tM-uM-vM-wM-xM-yM-zM-{M-|M-}M-~M-^?";
+
+    // -A -n -A -n (repeated flags should work identically)
+    lat()
+        .arg(alpha_f.path())
+        .arg(f256.path())
+        .args(["-A", "-n", "-A", "-n"])
+        .assert()
+        .success()
+        .stdout(expected);
+}
+
+// -- test_numbered_lines_no_trailing_newline --
+#[test]
+fn gnu_numbered_lines_no_trailing_newline() {
+    let f1 = temp_file(NONEWLINE);
+    let f2 = temp_file(ALPHA);
+    lat()
+        .arg(f1.path())
+        .arg(f2.path())
+        .arg("-n")
+        .assert()
+        .success()
+        .stdout(
+            "     1\ttext without a trailing newlineabcde\n     2\tfghij\n     \
+             3\tklmno\n     4\tpqrst\n     5\tuvwxyz\n",
+        );
+}
+
+// -- test_numbered_lines_with_crlf --
+#[test]
+fn gnu_numbered_lines_with_crlf() {
+    lat()
+        .arg("-n")
+        .write_stdin("Hello\r\nWorld")
+        .assert()
+        .success()
+        .stdout("     1\tHello\r\n     2\tWorld");
+}
+
+// -- test_stdin_show_nonprinting (with param variants) --
+#[test]
+fn gnu_stdin_show_nonprinting() {
+    for param in ["-v", "--show-nonprinting"] {
+        lat()
+            .arg(param)
+            .write_stdin("\t\0\n")
+            .assert()
+            .success()
+            .stdout("\t^@\n");
+    }
+}
+
+#[test]
+fn gnu_stdin_show_nonprinting_repeated() {
+    lat()
+        .args(["-v", "-v"])
+        .write_stdin("\t\0\n")
+        .assert()
+        .success()
+        .stdout("\t^@\n");
+}
+
+// -- test_stdin_show_tabs (with param variants) --
+#[test]
+fn gnu_stdin_show_tabs() {
+    for param in ["-T", "--show-tabs"] {
+        lat()
+            .arg(param)
+            .write_stdin("\t\0\n")
+            .assert()
+            .success()
+            .stdout("^I\0\n");
+    }
+}
+
+#[test]
+fn gnu_stdin_show_tabs_repeated() {
+    lat()
+        .args(["-T", "-T"])
+        .write_stdin("\t\0\n")
+        .assert()
+        .success()
+        .stdout("^I\0\n");
+}
+
+// -- test_stdin_show_ends (with param variants) --
+#[test]
+fn gnu_stdin_show_ends() {
+    for param in ["-E", "--show-ends"] {
+        lat()
+            .args([param, "-"])
+            .write_stdin("\t\0\n\t")
+            .assert()
+            .success()
+            .stdout("\t\0$\n\t");
+    }
+}
+
+#[test]
+fn gnu_stdin_show_ends_repeated() {
+    lat()
+        .args(["-E", "-E", "-"])
+        .write_stdin("\t\0\n\t")
+        .assert()
+        .success()
+        .stdout("\t\0$\n\t");
+}
+
+// -- test_squeeze_all_files --
+#[test]
+fn gnu_squeeze_all_files() {
+    let f1 = temp_file("a\n\n");
+    let f2 = temp_file("\n\nb");
+    lat()
+        .args(["-s"])
+        .arg(f1.path())
+        .arg(f2.path())
+        .assert()
+        .success()
+        .stdout("a\n\nb");
+}
+
+// -- test_squeeze_all_files_repeated --
+#[test]
+fn gnu_squeeze_all_files_repeated() {
+    let f1 = temp_file("a\n\n");
+    let f2 = temp_file("\n\nb");
+    lat()
+        .arg("-s")
+        .arg(f1.path())
+        .arg(f2.path())
+        .arg("-s")
+        .assert()
+        .success()
+        .stdout("a\n\nb");
+}
+
+// -- test_show_ends_crlf --
+#[test]
+fn gnu_show_ends_crlf() {
+    lat()
+        .arg("-E")
+        .write_stdin("a\nb\r\n\rc\n\r\n\r")
+        .assert()
+        .success()
+        .stdout("a$\nb^M$\n\rc$\n^M$\n\r");
+}
+
+// -- test_stdin_show_all (with param variants) --
+#[test]
+fn gnu_stdin_show_all() {
+    for param in ["-A", "--show-all"] {
+        lat()
+            .arg(param)
+            .write_stdin("\t\0\n")
+            .assert()
+            .success()
+            .stdout("^I^@$\n");
+    }
+}
+
+// -- test_stdin_nonprinting_and_endofline --
+#[test]
+fn gnu_stdin_nonprinting_and_endofline() {
+    // -e = -vE
+    lat()
+        .arg("-e")
+        .write_stdin("\t\0\n")
+        .assert()
+        .success()
+        .stdout("\t^@$\n");
+}
+
+// -- test_stdin_nonprinting_and_endofline_repeated --
+#[test]
+fn gnu_stdin_nonprinting_and_endofline_repeated() {
+    lat()
+        .args(["-e", "-e"])
+        .write_stdin("\t\0\n")
+        .assert()
+        .success()
+        .stdout("\t^@$\n");
+}
+
+// -- test_stdin_nonprinting_and_tabs --
+#[test]
+fn gnu_stdin_nonprinting_and_tabs() {
+    // -t = -vT
+    lat()
+        .arg("-t")
+        .write_stdin("\t\0\n")
+        .assert()
+        .success()
+        .stdout("^I^@\n");
+}
+
+// -- test_stdin_nonprinting_and_tabs_repeated --
+#[test]
+fn gnu_stdin_nonprinting_and_tabs_repeated() {
+    lat()
+        .args(["-t", "-t"])
+        .write_stdin("\t\0\n")
+        .assert()
+        .success()
+        .stdout("^I^@\n");
+}
+
+// -- test_stdin_tabs_no_newline --
+#[test]
+fn gnu_stdin_tabs_no_newline() {
+    lat()
+        .arg("-T")
+        .write_stdin("\ta")
+        .assert()
+        .success()
+        .stdout("^Ia");
+}
+
+// -- test_stdin_squeeze_blank (with param variants) --
+#[test]
+fn gnu_stdin_squeeze_blank() {
+    for param in ["-s", "--squeeze-blank"] {
+        lat()
+            .arg(param)
+            .write_stdin("\n\na\n\n\n\n\nb\n\n\n")
+            .assert()
+            .success()
+            .stdout("\na\n\nb\n\n");
+    }
+}
+
+// -- test_stdin_number_non_blank (with param variants) --
+#[test]
+fn gnu_stdin_number_non_blank() {
+    for param in ["-b", "--number-nonblank"] {
+        lat()
+            .arg(param)
+            .arg("-")
+            .write_stdin("\na\nb\n\n\nc")
+            .assert()
+            .success()
+            .stdout("\n     1\ta\n     2\tb\n\n\n     3\tc");
+    }
+}
+
+#[test]
+fn gnu_stdin_number_non_blank_repeated() {
+    lat()
+        .args(["-b", "-b"])
+        .arg("-")
+        .write_stdin("\na\nb\n\n\nc")
+        .assert()
+        .success()
+        .stdout("\n     1\ta\n     2\tb\n\n\n     3\tc");
+}
+
+// -- test_non_blank_overrides_number --
+#[test]
+fn gnu_non_blank_overrides_number() {
+    for param in ["-b", "--number-nonblank"] {
+        lat()
+            .args([param, "-"])
+            .write_stdin("\na\nb\n\n\nc")
+            .assert()
+            .success()
+            .stdout("\n     1\ta\n     2\tb\n\n\n     3\tc");
+    }
+}
+
+// -- test_non_blank_overrides_number_even_when_present --
+#[test]
+fn gnu_non_blank_overrides_number_even_when_present() {
+    lat()
+        .args(["-n", "-b", "-n"])
+        .write_stdin("\na\nb\n\n\nc")
+        .assert()
+        .success()
+        .stdout("\n     1\ta\n     2\tb\n\n\n     3\tc");
+}
+
+// -- test_squeeze_blank_before_numbering --
+#[test]
+fn gnu_squeeze_blank_before_numbering() {
+    for param in ["-s", "--squeeze-blank"] {
+        lat()
+            .args([param, "-n", "-"])
+            .write_stdin("a\n\n\nb")
+            .assert()
+            .success()
+            .stdout("     1\ta\n     2\t\n     3\tb");
+    }
+}
+
+// -- test_u_ignored --
+#[test]
+fn gnu_u_ignored() {
+    for param in ["-u"] {
+        lat()
+            .arg(param)
+            .write_stdin("hello")
+            .assert()
+            .success()
+            .stdout("hello");
+    }
+}
+
+#[test]
+fn gnu_u_ignored_repeated() {
+    lat()
+        .args(["-u", "-u"])
+        .write_stdin("hello")
+        .assert()
+        .success()
+        .stdout("hello");
+}
+
+// -- test_domain_socket --
+#[test]
+#[cfg(unix)]
+fn gnu_domain_socket() {
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("sock");
+    let _listener = UnixListener::bind(&sock_path).expect("failed to create socket");
+
+    lat()
+        .arg(&sock_path)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No such device or address"));
+}
+
+// -- test_error_loop (symlink loop) --
+#[test]
+#[cfg(unix)]
+#[cfg(not(target_os = "openbsd"))]
+fn gnu_error_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let p1 = dir.path().join("1");
+    let p2 = dir.path().join("2");
+    let p3 = dir.path().join("3");
+    std::os::unix::fs::symlink(&p2, &p1).unwrap();
+    std::os::unix::fs::symlink(&p3, &p2).unwrap();
+    std::os::unix::fs::symlink(&p1, &p3).unwrap();
+
+    lat()
+        .arg(&p1)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Too many levels of symbolic links"));
+}
+
+// -- test_write_fast_read_error (permission denied) --
+#[test]
+#[cfg(unix)]
+fn gnu_write_fast_read_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = temp_file("content");
+    let mut perms = std::fs::metadata(f.path()).unwrap().permissions();
+    perms.set_mode(0o000);
+    std::fs::set_permissions(f.path(), perms.clone()).unwrap();
+
+    let result = lat().arg(f.path()).assert().failure();
+    result.stderr(predicate::str::contains("Permission denied"));
+
+    // Restore permissions so temp file cleanup works
+    perms.set_mode(0o644);
+    std::fs::set_permissions(f.path(), perms).unwrap();
+}
+
+// -- Numbering continues across files --
+#[test]
+fn gnu_numbering_continues_across_files() {
+    let f1 = temp_file("a\nb\n");
+    let f2 = temp_file("c\nd\n");
+    lat()
+        .arg("-n")
+        .arg(f1.path())
+        .arg(f2.path())
+        .assert()
+        .success()
+        .stdout("     1\ta\n     2\tb\n     3\tc\n     4\td\n");
+}
+
+// -- File not found error doesn't prevent other files --
+#[test]
+fn gnu_file_not_found_and_file() {
+    let f = temp_file("content\n");
+    lat()
+        .arg("/nonexistent_xyz_987")
+        .arg(f.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No such file"))
+        .stdout("content\n");
+}
+
+// -- 256 byte full nonprinting test --
+#[test]
+fn gnu_256_all_bytes_nonprinting() {
+    // All 256 byte values through -v
+    let data_256 = fixture_256();
+    let f = temp_file_bytes(&data_256);
+
+    // Expected: bytes 0-8 as ^@..^H, byte 9 (tab) kept as-is, newline (0x0A in fixture),
+    // bytes 11-31 as ^K..^_, bytes 32-126 as-is, byte 127 as ^?, bytes 128-255 as M- notation
+    lat()
+        .arg("-A")
+        .arg("-n")
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("^@^A^B^C^D^E^F^G^H^I$"))
+        .stdout(predicate::str::contains("^K^L^M^N^O^P^Q^R^S^T^U^V^W^X^Y^Z^[^\\^]^^^_"))
+        .stdout(predicate::str::contains("^?M-^@M-^A"))
+        .stdout(predicate::str::contains("M-~M-^?"));
+}
+
+// -- Control chars (low bytes) --
+#[test]
+fn gnu_control_chars_nonprinting() {
+    let input: Vec<u8> = vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 31, 127];
+    let f = temp_file_bytes(&input);
+    lat()
+        .arg("-v")
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("^@^A^B^C^D^E^F^G^H^_^?");
+}
+
+// -- High bytes (128+) --
+#[test]
+fn gnu_high_bytes_nonprinting() {
+    let f = temp_file_bytes(&[128, 159, 160, 254, 255]);
+    lat()
+        .arg("-v")
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("M-^@M-^_M- M-~M-^?");
+}
+
+// -- DEL byte --
+#[test]
+fn gnu_del_nonprinting() {
+    let f = temp_file_bytes(&[127]);
+    lat()
+        .arg("-v")
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("^?");
+}
+
+// ===========================================================================
+// Tests that are NOT directly adaptable from coreutils (noted for reference):
+//
+// - test_cat_broken_pipe_nonzero_and_message: requires libc pipe + set_stdout
+// - test_fifo_symlink: requires mkfifo + run_no_wait
+// - test_closes_file_descriptors: requires rlimit
+// - test_broken_pipe: requires /dev/zero + close_stdout
+// - test_piped_to_regular_file: requires set_stdout to file
+// - test_piped_to_dev_null: requires set_stdout to /dev/null
+// - test_piped_to_dev_full: requires set_stdout to /dev/full (Linux only)
+// - test_dev_random: requires run_no_wait + stdout_exact_bytes
+// - test_dev_full: requires run_no_wait + stdout_only_bytes
+// - test_dev_full_show_all: requires run_no_wait
+// - test_write_fast_fallthrough_uses_flush: requires /proc/1/cmdline (Linux)
+// - test_write_to_self_empty: requires set_stdout
+// - test_write_to_self: requires set_stdout
+// - test_successful_write_to_read_write_self: requires set_stdout
+// - test_failed_write_to_read_write_self: requires set_stdout
+// - test_cat_non_utf8_paths: requires OsStr::from_bytes (Linux)
+// - test_appending_same_input_output: requires set_stdin + set_stdout
+// - test_uchild_when_no_capture_reading_from_infinite_source: requires run_no_wait
+// - test_child_when_pipe_in: requires run_no_wait
+// - test_write_error_handling: requires set_stdout to /dev/full
+// - test_version_help_dev_full: requires set_stdout to /dev/full
+// - test_cat_eintr_handling: tests internal reader, not CLI
+// ===========================================================================
+
+// ===========================================================================
+// lat-specific feature tests
+// ===========================================================================
+
+// --- Basic cat behavior ---
+
+#[test]
+fn basic_cat_file() {
+    let f = temp_file("hello world\n");
+    lat()
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("hello world\n");
+}
+
+#[test]
+fn basic_cat_stdin() {
+    lat()
+        .write_stdin("hello\n")
+        .assert()
+        .success()
+        .stdout("hello\n");
+}
+
+#[test]
+fn cat_multiple_files() {
+    let f1 = temp_file("aaa\n");
+    let f2 = temp_file("bbb\n");
+    lat()
+        .arg(f1.path())
+        .arg(f2.path())
+        .assert()
+        .success()
+        .stdout("aaa\nbbb\n");
+}
+
+#[test]
+fn cat_stdin_dash() {
+    lat()
+        .arg("-")
+        .write_stdin("from stdin\n")
+        .assert()
+        .success()
+        .stdout("from stdin\n");
+}
+
+// --- Line ranges ---
+
+#[test]
+fn line_range_single() {
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    lat()
+        .args(["-r", "3"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("c\n");
+}
+
+#[test]
+fn line_range_from_to() {
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    lat()
+        .args(["-r", "2:4"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("b\nc\nd\n");
+}
+
+#[test]
+fn line_range_open_start() {
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    lat()
+        .args(["-r", ":2"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("a\nb\n");
+}
+
+#[test]
+fn line_range_open_end() {
+    let f = temp_file("a\nb\nc\n");
+    lat()
+        .args(["-r", "2:"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("b\nc\n");
+}
+
+#[test]
+fn line_range_with_number() {
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    lat()
+        .args(["-n", "-r", "2:4"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("2\tb"))
+        .stdout(predicate::str::contains("3\tc"))
+        .stdout(predicate::str::contains("4\td"));
+}
+
+#[test]
+fn multiple_ranges() {
+    let f = temp_file("a\nb\nc\nd\ne\nf\n");
+    lat()
+        .args(["-r", "1:2", "-r", "5:6"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("a\nb\ne\nf\n");
+}
+
+#[test]
+fn range_with_squeeze_blank() {
+    let f = temp_file("a\n\n\n\nb\nc\n");
+    lat()
+        .args(["-s", "-r", "1:5"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("a\n\nb\n");
+}
+
+#[test]
+fn range_beyond_file() {
+    let f = temp_file("a\nb\n");
+    lat()
+        .args(["-r", "5:10"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("");
+}
+
+#[test]
+fn range_entire_file() {
+    let f = temp_file("a\nb\nc\n");
+    lat()
+        .args(["-r", "1:"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("a\nb\nc\n");
+}
+
+// --- Filename delimiter ---
+
+#[test]
+fn show_filename_custom_template() {
+    let f = temp_file("hello\n");
+    let path_str = f.path().to_str().unwrap();
+    lat()
+        .args(["-D", "=== {} ===\\n"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(&format!(
+            "=== {path_str} ===\nhello\n"
+        )));
+}
+
+#[test]
+fn show_filename_basename_placeholder() {
+    let f = temp_file("hello\n");
+    let basename = f.path().file_name().unwrap().to_str().unwrap();
+    lat()
+        .args(["-D", "### {/}\\n"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(&format!(
+            "### {basename}\nhello\n"
+        )));
+}
+
+#[test]
+fn delimiter_implies_show_filename() {
+    let f = temp_file("hi\n");
+    lat()
+        .args(["-D", "[{}]\\n"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("["))
+        .stdout(predicate::str::contains("]"));
+}
+
+#[test]
+fn show_filename_default_delimiter() {
+    let f = temp_file("hi\n");
+    let path_str = f.path().to_str().unwrap();
+    lat()
+        .arg("-N")
+        .arg(f.path())
+        .assert()
+        .success()
+        // Default template produces lines of ─ and the filename
+        .stdout(predicate::str::contains("─"))
+        .stdout(predicate::str::contains(path_str))
+        .stdout(predicate::str::contains("hi\n"));
+}
+
+#[test]
+fn show_filename_multiple_files() {
+    let f1 = temp_file("aaa\n");
+    let f2 = temp_file("bbb\n");
+    let p1 = f1.path().to_str().unwrap().to_string();
+    let p2 = f2.path().to_str().unwrap().to_string();
+    lat()
+        .arg("-N")
+        .arg(f1.path())
+        .arg(f2.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(&p1))
+        .stdout(predicate::str::contains(&p2))
+        .stdout(predicate::str::contains("aaa\n"))
+        .stdout(predicate::str::contains("bbb\n"));
+}
+
+#[test]
+fn show_filename_parent_placeholder() {
+    let f = temp_file("x\n");
+    lat()
+        .args(["-D", "{//}\\n"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            f.path().parent().unwrap().to_str().unwrap(),
+        ));
+}
+
+#[test]
+fn show_filename_no_ext_placeholder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.txt");
+    std::fs::write(&path, "x\n").unwrap();
+    let path_str = path.to_str().unwrap();
+    let no_ext = &path_str[..path_str.len() - 4]; // strip ".txt"
+    lat()
+        .args(["-D", "{.}\\n"])
+        .arg(&path)
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(&format!("{no_ext}\nx\n")));
+}
+
+// --- Error handling ---
+
+#[test]
+fn directory_error() {
+    lat()
+        .arg("/tmp")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Is a directory"));
+}
+
+#[test]
+fn missing_file_error() {
+    lat()
+        .arg("/nonexistent_file_abc123")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No such file"));
+}
+
+#[test]
+fn invalid_range_error() {
+    lat()
+        .args(["-r", "abc"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid line range"));
+}
+
+#[test]
+fn reversed_range_error() {
+    lat()
+        .args(["-r", "10:5"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("greater than"));
+}
+
+#[test]
+fn zero_range_error() {
+    lat()
+        .args(["-r", "0"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("line numbers start at 1"));
+}
+
+#[test]
+fn invalid_template_error() {
+    lat()
+        .args(["-D", "{unclosed"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unclosed placeholder"));
+}
+
+#[test]
+fn invalid_template_unknown_escape() {
+    lat()
+        .args(["-D", "\\q"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unknown escape"));
+}
+
+// --- Combinations ---
+
+#[test]
+fn number_and_show_ends() {
+    let f = temp_file("a\nb\n");
+    lat()
+        .args(["-n", "-E"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("     1\ta$\n     2\tb$\n");
+}
+
+#[test]
+fn number_and_show_all() {
+    let f = temp_file("\x01\t\n");
+    lat()
+        .args(["-n", "-A"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("     1\t^A^I$\n");
+}
+
+#[test]
+fn squeeze_and_number() {
+    let f = temp_file("a\n\n\n\nb\n");
+    lat()
+        .args(["-s", "-n"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("     1\ta\n     2\t\n     3\tb\n");
+}
+
+// --- Empty input ---
+
+#[test]
+fn empty_file() {
+    let f = temp_file("");
+    lat()
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("");
+}
+
+#[test]
+fn empty_stdin() {
+    lat().write_stdin("").assert().success().stdout("");
+}
+
+// --- Multiple errors continue processing ---
+
+#[test]
+fn multiple_errors_continue() {
+    let f = temp_file("ok\n");
+    let dir = tempfile::tempdir().unwrap();
+    lat()
+        .arg("/nonexistent_aaa")
+        .arg(dir.path())
+        .arg(f.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No such file"))
+        .stderr(predicate::str::contains("Is a directory"))
+        .stdout("ok\n");
+}
