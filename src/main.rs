@@ -10,7 +10,43 @@ use std::path::PathBuf;
 use template::Template;
 
 #[derive(Parser)]
-#[command(name = "lat", version, about = "cat with extras", args_override_self = true)]
+#[command(
+    name = "lat",
+    version,
+    about = "cat with extras",
+    long_about = "Concatenate FILE(s) to standard output, like cat(1).\n\n\
+        In addition to common cat flags, lat can filter output to specific line \
+        ranges and print a configurable delimiter before each file.",
+    args_override_self = true,
+    after_long_help = "\
+LINE RANGES:
+  A range is one of:
+    N          Single line N
+    START:END  Lines START through END, inclusive
+    :END       Lines 1 through END
+    START:     Lines START through end of file
+
+  Ranges are 1-based and apply independently to each file. With -n or -b,
+  displayed line numbers match original file positions (so may be non-contiguous).
+
+DELIMITER TEMPLATES:
+  The default template is: \\R{─*}\\R{}\\R{─*}\\R
+  (blank line, full-width rule, filename, rule, blank line)
+
+  Path placeholders:
+    {}    Full path          {/}   Basename
+    {//}  Parent directory   {.}   Path without extension
+    {/.}  Basename without extension
+
+  Repeat placeholders:
+    {TEXT*N}  Repeat TEXT N times
+    {TEXT*}   Repeat TEXT to fill remaining terminal width
+
+  Escapes: \\n \\r \\t \\f \\\\ \\{ \\uNNNN \\R (platform newline)
+  Inside placeholders: \\} for literal }, \\\\ for literal \\
+
+  Standard input is shown as <stdin> in delimiters."
+)]
 struct Args {
     /// Files to concatenate (- for stdin)
     #[arg(value_name = "FILE", default_value = "-")]
@@ -20,7 +56,7 @@ struct Args {
     #[arg(short = 'A', long = "show-all")]
     show_all: bool,
 
-    /// Number non-empty output lines
+    /// Number non-empty output lines (overrides -n)
     #[arg(short = 'b', long = "number-nonblank")]
     number_nonblank: bool,
 
@@ -57,8 +93,13 @@ struct Args {
     _ignored_u: bool,
 
     // --- lat-specific ---
-    /// Display only lines in range (e.g. 5, 5:10, :10, 5:)
-    #[arg(short = 'r', long = "line-range", value_name = "RANGE", action = ArgAction::Append)]
+    /// Filter output to line range
+    #[arg(
+        short = 'r', long = "line-range", value_name = "RANGE",
+        action = ArgAction::Append,
+        long_help = "Display only lines within RANGE (e.g. 5, 5:10, :10, 5:). \
+            May be repeated; lines matching any range are shown."
+    )]
     line_ranges: Vec<String>,
 
     /// Show filename delimiter before each file
@@ -66,7 +107,10 @@ struct Args {
     show_filename: bool,
 
     /// Delimiter template (implies -N)
-    #[arg(short = 'D', long = "delimiter", value_name = "TEMPLATE")]
+    #[arg(
+        short = 'D', long = "delimiter", value_name = "TEMPLATE",
+        long_help = "Set delimiter template (implies -N). See DELIMITER TEMPLATES."
+    )]
     delimiter: Option<String>,
 
     /// Use absolute paths in filename placeholders

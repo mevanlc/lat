@@ -1,0 +1,224 @@
+.TH LAT 1 2026-01-27 "lat 0.1.0" "User Commands"
+.SH NAME
+lat \- cat with extras
+.SH SYNOPSIS
+.B lat
+[\fIOPTION\fR]... [\fIFILE\fR]...
+.SH DESCRIPTION
+.B lat
+concatenates
+.I FILE
+arguments to standard output (or reads standard input when
+.I FILE
+is
+.B \-
+or no files are given), similar to
+.BR cat (1).
+
+In addition to common
+.BR cat (1)
+flags,
+.B lat
+can:
+.IP \(bu 2
+print a delimiter (optionally templated) before each file
+.IP \(bu 2
+filter output to specific line ranges
+.SH OPTIONS
+.TP
+.BR \-A ", " \-\-show\-all
+Equivalent to
+.BR \-vET .
+.TP
+.BR \-b ", " \-\-number\-nonblank
+Number non-empty output lines (overrides
+.BR \-n ).
+.TP
+.B \-e
+Equivalent to
+.BR \-vE .
+.TP
+.BR \-E ", " \-\-show\-ends
+Display
+.B $
+at end of each line.
+.TP
+.BR \-n ", " \-\-number
+Number all output lines.
+Line numbers continue across files.
+.TP
+.BR \-s ", " \-\-squeeze\-blank
+Suppress repeated empty output lines.
+.TP
+.B \-t
+Equivalent to
+.BR \-vT .
+.TP
+.BR \-T ", " \-\-show\-tabs
+Display TAB characters as
+.BR ^I .
+.TP
+.BR \-v ", " \-\-show\-nonprinting
+Use
+.B ^
+and
+.B M\-
+notation for non-printing bytes, except for LF and TAB.
+.TP
+.B \-u
+Ignored (present for compatibility).
+.TP
+.BR \-r ", " \-\-line\-range " " \fIRANGE\fR
+Display only lines that fall within
+.IR RANGE .
+This option may be repeated; lines are shown if they fall within any range.
+See
+.B LINE RANGES
+below.
+.TP
+.BR \-N ", " \-\-show\-filename
+Print a delimiter before each file.
+Standard input is shown as
+.BR <stdin> .
+.TP
+.BR \-D ", " \-\-delimiter " " \fITEMPLATE\fR
+Delimiter template.
+Implies
+.BR \-N .
+.TP
+.BR \-B ", " \-\-absolute\-paths
+Use absolute paths when rendering filename placeholders in a delimiter template.
+.TP
+.BR \-\-path\-separator " " \fISTRING\fR
+Replace the OS path separator in filename placeholders with
+.IR STRING .
+.TP
+.BR \-\-help
+Show help and exit.
+.TP
+.BR \-\-version
+Show version and exit.
+.SH LINE RANGES
+Ranges are 1-based and apply independently to each input file.
+A range is one of:
+.TP
+.I N
+Line
+.IR N .
+.TP
+.I START:END
+Lines
+.I START
+through
+.IR END ,
+inclusive.
+.TP
+.I :END
+Lines 1 through
+.IR END ,
+inclusive.
+.TP
+.I START:
+Lines
+.I START
+through end of file.
+
+When range filtering is active and line numbering is enabled
+(\-n or \-b), displayed line numbers match the original file line numbers
+(so they may be non-contiguous).
+.SH DELIMITER TEMPLATES
+The
+.BR \-N / \-D
+delimiter is rendered once before each file's content.
+The default delimiter is:
+.IP
+.BR "\eR{─*}\eR{}\eR{─*}\eR"
+.PP
+This expands to a blank line, a full-width rule, the file name, another rule,
+and a trailing blank line.
+
+Template text supports:
+.SS Placeholders
+Placeholders are written in braces.
+.TP
+.B {}
+Full path.
+.TP
+.B {/}
+Basename (final path component).
+.TP
+.B {//}
+Parent directory.
+.TP
+.B {.}
+Path without the final extension.
+.TP
+.B {/.}
+Basename without the final extension.
+.TP
+.BI {TEXT* N }
+Repeat
+.I TEXT
+.I N
+times.
+.TP
+.BI {TEXT*}
+Repeat
+.I TEXT
+to fill the remaining terminal width on the current line.
+If multiple fill placeholders appear on a line, the remaining width is divided
+evenly among them.
+
+.SS Escapes
+Outside placeholders,
+.B lat
+recognizes:
+.IP
+.BR "\en" ", " "\er" ", " "\et" ", " "\ef" ", " "\e\e" ", " "\e{" ", " "\euNNNN" ", " "\eR"
+.PP
+.B \eR
+is a platform newline: LF on Unix and CRLF on Windows.
+Inside placeholders, use
+.B \e}
+to include a literal
+.B }
+and
+.B \e\e
+to include a literal backslash.
+.SH EXAMPLES
+Concatenate a file:
+.IP
+.nf
+lat file.txt
+.fi
+.PP
+Show only lines 10 through 20:
+.IP
+.nf
+lat \-r 10:20 file.txt
+.fi
+.PP
+Show two disjoint ranges:
+.IP
+.nf
+lat \-r 1:3 \-r 10: file.txt
+.fi
+.PP
+Print a header before each file using only the basename:
+.IP
+.nf
+lat \-D "== {/} ==\\en" a.txt b.txt
+.fi
+.PP
+Use absolute paths and replace path separators:
+.IP
+.nf
+lat \-B \-\-path\-separator :: \-D "{//}\\en" path/to/file.txt
+.fi
+.SH EXIT STATUS
+.B lat
+exits 0 if all input files were processed successfully.
+If any file could not be read or processed, it prints an error message and
+exits with a non-zero status.
+.SH SEE ALSO
+.BR cat (1)

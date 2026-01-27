@@ -483,7 +483,12 @@ pub fn cat_files(
     for path in files {
         // Render delimiter before file content
         if let Some(tmpl) = delimiter {
-            let rendered = tmpl.render(path, absolute_paths, path_separator, terminal_width);
+            let display_path = if path == Path::new("-") {
+                Path::new("<stdin>")
+            } else {
+                path.as_path()
+            };
+            let rendered = tmpl.render(display_path, absolute_paths, path_separator, terminal_width);
             if let Err(e) = writer.write_all(rendered.as_bytes()) {
                 errors.push(format!("{e}"));
                 continue;
