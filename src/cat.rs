@@ -128,6 +128,8 @@ pub struct OutputState {
     one_blank_kept: bool,
     /// Current line in the file (1-based). Tracks original position for range filtering.
     file_line: usize,
+    /// When true, we are mid-skip of an out-of-range line that spans read buffers.
+    skipping_line: bool,
 }
 
 impl OutputState {
@@ -138,12 +140,14 @@ impl OutputState {
             skipped_carriage_return: false,
             one_blank_kept: false,
             file_line: 0,
+            skipping_line: false,
         }
     }
 
     /// Reset per-file state (file_line counter), keep cross-file state (line_number etc.)
     pub fn new_file(&mut self) {
         self.file_line = 0;
+        self.skipping_line = false;
     }
 }
 
@@ -257,6 +261,17 @@ fn write_lines(
         let mut pos = 0;
 
         while pos < n {
+            // Continue skipping an out-of-range line that spans read buffers
+            if state.skipping_line {
+                let (next_pos, found_nl) = skip_to_newline(buf, pos);
+                pos = next_pos;
+                if found_nl {
+                    state.skipping_line = false;
+                    state.at_line_start = true;
+                }
+                continue;
+            }
+
             // Handle newline
             if buf[pos] == b'\n' {
                 state.file_line += 1;
@@ -279,15 +294,23 @@ fn write_lines(
                 continue;
             }
 
-            // Non-newline: if at line start, this is the beginning of a content line
-            if state.at_line_start {
+            // Non-newline: if at line start, this is the beginning of a content line.
+            // Also enter when ranges are active and we're at the start of a new
+            // file whose previous file ended without a trailing newline (file_line == 0
+            // but at_line_start is false).
+            if state.at_line_start || (ranges.is_some() && state.file_line == 0) {
                 state.file_line += 1;
 
                 if let Some(rs) = ranges {
                     if !rs.contains(state.file_line) {
-                        // Skip to next newline
-                        pos = skip_to_newline(buf, pos);
-                        state.at_line_start = true;
+                        // Skip to next newline (or to end of buffer for long lines)
+                        let (next_pos, found_nl) = skip_to_newline(buf, pos);
+                        pos = next_pos;
+                        if found_nl {
+                            state.at_line_start = true;
+                        } else {
+                            state.skipping_line = true;
+                        }
                         continue;
                     }
                     // Set line number to file position for range mode
@@ -330,20 +353,21 @@ fn write_lines(
             }
             pos += offset + 1;
         }
-        writer.flush()?;
     }
 
+    writer.flush()?;
     Ok(())
 }
 
-/// Skip past the next newline (or to end of buffer), return next position
-fn skip_to_newline(buf: &[u8], from: usize) -> usize {
+/// Skip past the next newline (or to end of buffer).
+/// Returns (next_position, found_newline).
+fn skip_to_newline(buf: &[u8], from: usize) -> (usize, bool) {
     for i in from..buf.len() {
         if buf[i] == b'\n' {
-            return i + 1;
+            return (i + 1, true);
         }
     }
-    buf.len()
+    (buf.len(), false)
 }
 
 fn write_new_line(

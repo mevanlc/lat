@@ -1072,6 +1072,123 @@ fn empty_stdin() {
     lat().write_stdin("").assert().success().stdout("");
 }
 
+// --- Bug regression tests ---
+
+// Bug #1: -r skipping a long line (>31KB) that spans multiple read buffers
+// would double-count file_line because at_line_start stayed true across chunks.
+#[test]
+fn range_skip_long_line() {
+    // 40KB line (larger than the 31KB read buffer) on line 1, short line 2
+    let long_line = "X".repeat(40 * 1024);
+    let content = format!("{long_line}\nshort\n");
+    let f = temp_file(&content);
+    // Select only line 2
+    lat()
+        .args(["-r", "2"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("short\n");
+}
+
+#[test]
+fn range_skip_long_line_with_numbering() {
+    let long_line = "X".repeat(40 * 1024);
+    let content = format!("{long_line}\nline2\nline3\n");
+    let f = temp_file(&content);
+    // Select lines 2-3, verify numbering reflects original file positions
+    lat()
+        .args(["-n", "-r", "2:3"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("2\tline2"))
+        .stdout(predicate::str::contains("3\tline3"));
+}
+
+#[test]
+fn range_include_long_line() {
+    // Ensure a long line IN range still works correctly
+    let long_line = "Y".repeat(40 * 1024);
+    let content = format!("first\n{long_line}\nthird\n");
+    let f = temp_file(&content);
+    lat()
+        .args(["-r", "2"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(format!("{long_line}\n"));
+}
+
+// Bug #2: -r across multiple files when first file lacks trailing newline.
+// file_line was reset but at_line_start was not, so file2's first line
+// was not range-checked.
+#[test]
+fn range_multifile_no_trailing_newline() {
+    let f1 = temp_file("no-newline");
+    let f2 = temp_file("line1\nline2\nline3\n");
+    // Select only line 1 from each file
+    lat()
+        .args(["-r", "1"])
+        .arg(f1.path())
+        .arg(f2.path())
+        .assert()
+        .success()
+        .stdout("no-newlineline1\n");
+}
+
+#[test]
+fn range_multifile_no_trailing_newline_line2() {
+    let f1 = temp_file("no-newline");
+    let f2 = temp_file("line1\nline2\nline3\n");
+    // Select only line 2 — should get line2 from file2, nothing from file1
+    lat()
+        .args(["-r", "2"])
+        .arg(f1.path())
+        .arg(f2.path())
+        .assert()
+        .success()
+        .stdout("line2\n");
+}
+
+// Bug #5: write_lines flushed on every read chunk. Verify large output
+// with transforms still produces correct results after moving flush to per-file.
+#[test]
+fn large_file_with_transforms() {
+    // 200KB file with numbering — exercises multiple read iterations
+    let lines: Vec<String> = (1..=5000).map(|i| format!("line {i}")).collect();
+    let content = lines.join("\n") + "\n";
+    let f = temp_file(&content);
+    lat()
+        .args(["-n"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("     1\tline 1\n"))
+        .stdout(predicate::str::contains("5000\tline 5000\n"));
+}
+
+#[test]
+fn large_file_with_range_and_squeeze() {
+    // Big file, range + squeeze — exercises flush-per-file with multiple features
+    let mut content = String::new();
+    for i in 1..=3000 {
+        content.push_str(&format!("line {i}\n"));
+        if i % 100 == 0 {
+            content.push('\n');
+            content.push('\n');
+        }
+    }
+    let f = temp_file(&content);
+    lat()
+        .args(["-s", "-r", "1:500"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("line 1\n"))
+        .stdout(predicate::str::contains("line 100\n"));
+}
+
 // --- Multiple errors continue processing ---
 
 #[test]
