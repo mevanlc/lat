@@ -65,13 +65,18 @@ impl LineNumber {
     }
 
     fn set(&mut self, n: usize) {
-        // Reset buffer and write number + tab
+        // Reset buffer and write number + tab, right-aligned to match
+        // the 6-wide padded format used by normal sequential numbering.
         self.buf = [b' '; LINE_NUMBER_BUF_SIZE];
         let s = format!("{n}\t");
         let start = self.buf.len() - s.len();
         self.buf[start..].copy_from_slice(s.as_bytes());
-        self.print_start = start;
-        self.num_start = self.buf.len() - s.len() + s.len() - 1 - count_digits(n);
+        // Keep print_start at the standard width (6 chars + tab = 7 from end)
+        // so numbers are right-aligned with leading spaces, unless the number
+        // is wider than 6 digits.
+        let standard_start = self.buf.len() - 7;
+        self.print_start = start.min(standard_start);
+        self.num_start = start;
         self.num_end = self.buf.len() - 1;
     }
 
@@ -83,18 +88,6 @@ impl LineNumber {
     fn write(&self, writer: &mut impl Write) -> io::Result<()> {
         writer.write_all(&self.buf[self.print_start..])
     }
-}
-
-fn count_digits(mut n: usize) -> usize {
-    if n == 0 {
-        return 1;
-    }
-    let mut count = 0;
-    while n > 0 {
-        count += 1;
-        n /= 10;
-    }
-    count
 }
 
 // Increment an ASCII decimal number stored in buf[num_start..num_end].

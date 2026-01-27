@@ -62,33 +62,44 @@ impl Template {
             file_path.to_path_buf()
         };
 
-        // Pass 1: expand all fixed-width parts, leave fills as sentinels
-        const SENTINEL: &str = "\x00FILL\x00";
+        // Pass 1: expand all fixed-width parts into segments, keeping fills separate
+        enum Segment {
+            Text(String),
+            Fill(String),
+        }
 
-        let mut expanded = String::new();
-        let mut fills: Vec<String> = Vec::new();
+        let mut segments: Vec<Segment> = Vec::new();
+
+        // Helper: append text to the last Text segment or create a new one
+        fn push_text(segments: &mut Vec<Segment>, s: &str) {
+            if let Some(Segment::Text(last)) = segments.last_mut() {
+                last.push_str(s);
+            } else {
+                segments.push(Segment::Text(s.to_string()));
+            }
+        }
 
         for part in &self.parts {
             match part {
-                TemplatePart::Literal(s) => expanded.push_str(s),
+                TemplatePart::Literal(s) => push_text(&mut segments, s),
                 TemplatePart::PathFull => {
-                    expanded.push_str(&format_path(&path, path_separator));
+                    push_text(&mut segments, &format_path(&path, path_separator));
                 }
                 TemplatePart::PathBasename => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    expanded.push_str(&apply_separator(&name, path_separator));
+                    push_text(&mut segments, &apply_separator(&name, path_separator));
                 }
                 TemplatePart::PathParent => {
                     let parent = path
                         .parent()
                         .map(|p| p.display().to_string())
                         .unwrap_or_default();
-                    expanded.push_str(&apply_separator(&parent, path_separator));
+                    push_text(&mut segments, &apply_separator(&parent, path_separator));
                 }
                 TemplatePart::PathNoExt => {
                     let s = path.display().to_string();
                     let no_ext = strip_extension(&s);
-                    expanded.push_str(&apply_separator(&no_ext, path_separator));
+                    push_text(&mut segments, &apply_separator(&no_ext, path_separator));
                 }
                 TemplatePart::PathBasenameNoExt => {
                     let name = path
@@ -96,53 +107,79 @@ impl Template {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    expanded.push_str(&apply_separator(&name, path_separator));
+                    push_text(&mut segments, &apply_separator(&name, path_separator));
                 }
                 TemplatePart::RepeatFixed(s, n) => {
-                    for _ in 0..*n {
-                        expanded.push_str(s);
-                    }
+                    let repeated: String = s.repeat(*n);
+                    push_text(&mut segments, &repeated);
                 }
                 TemplatePart::RepeatFill(s) => {
-                    fills.push(s.clone());
-                    expanded.push_str(SENTINEL);
+                    segments.push(Segment::Fill(s.clone()));
                 }
             }
         }
 
         // Pass 2: distribute fills per line
-        if fills.is_empty() || terminal_width.is_none() {
-            // No fills or no width info: just remove sentinels
-            return expanded.replace(SENTINEL, "");
+        // Flatten into lines, where each line is a vec of segments
+        let has_fills = segments.iter().any(|s| matches!(s, Segment::Fill(_)));
+        if !has_fills || terminal_width.is_none() {
+            // No fills or no width info: just concatenate text segments
+            let mut out = String::new();
+            for seg in &segments {
+                if let Segment::Text(s) = seg {
+                    out.push_str(s);
+                }
+            }
+            return out;
         }
 
         let tw = terminal_width.unwrap();
-        let mut fill_idx = 0;
-        let rendered_lines: Vec<String> = expanded
-            .split('\n')
-            .map(|line| {
-                let fill_count = line.matches(SENTINEL).count();
+
+        // Split segments into lines at \n boundaries within Text segments
+        // Each line is a list of (text, Option<fill_string>) pairs
+        let mut lines: Vec<Vec<(&str, Option<&str>)>> = vec![vec![]];
+
+        for seg in &segments {
+            match seg {
+                Segment::Text(s) => {
+                    let mut first = true;
+                    for part in s.split('\n') {
+                        if !first {
+                            lines.push(vec![]);
+                        }
+                        first = false;
+                        lines.last_mut().unwrap().push((part, None));
+                    }
+                }
+                Segment::Fill(s) => {
+                    lines.last_mut().unwrap().push(("", Some(s.as_str())));
+                }
+            }
+        }
+
+        // Render each line, distributing fill space
+        let rendered: Vec<String> = lines
+            .iter()
+            .map(|line_parts| {
+                let fill_count = line_parts.iter().filter(|(_, f)| f.is_some()).count();
                 if fill_count == 0 {
-                    return line.to_string();
+                    return line_parts.iter().map(|(t, _)| *t).collect::<String>();
                 }
 
-                let fixed_width: usize = line
-                    .split(SENTINEL)
-                    .map(|seg| UnicodeWidthStr::width(seg))
+                let fixed_width: usize = line_parts
+                    .iter()
+                    .filter(|(_, f)| f.is_none())
+                    .map(|(t, _)| UnicodeWidthStr::width(*t))
                     .sum();
 
                 let remaining = tw.saturating_sub(fixed_width);
                 let per_fill = remaining / fill_count;
 
-                let segments: Vec<&str> = line.split(SENTINEL).collect();
                 let mut out = String::new();
-                for (i, seg) in segments.iter().enumerate() {
-                    out.push_str(seg);
-                    if i < segments.len() - 1 {
-                        let fill_str = &fills[fill_idx];
-                        fill_idx += 1;
+                for (text, fill) in line_parts {
+                    if let Some(fill_str) = fill {
                         if !fill_str.is_empty() {
-                            let fill_char_width = UnicodeWidthStr::width(fill_str.as_str());
+                            let fill_char_width = UnicodeWidthStr::width(*fill_str);
                             if fill_char_width > 0 {
                                 let reps = per_fill / fill_char_width;
                                 for _ in 0..reps {
@@ -150,13 +187,15 @@ impl Template {
                                 }
                             }
                         }
+                    } else {
+                        out.push_str(text);
                     }
                 }
                 out
             })
             .collect();
 
-        rendered_lines.join("\n")
+        rendered.join("\n")
     }
 }
 
@@ -442,5 +481,31 @@ mod tests {
         assert_eq!(lines[0], ""); // leading \R
         assert_eq!(lines[2], "foo.txt");
         assert_eq!(lines[4], ""); // trailing \R
+    }
+
+    #[test]
+    fn render_fill_remainder_truncated() {
+        // Width 11, fixed "ab" (2) + "cd" (2) = 4, remaining 7 for fill "==" (width 2)
+        // 7 / 2 = 3 reps (6 chars), remainder truncated
+        let t = Template::parse("ab{==*}cd").unwrap();
+        let result = t.render(Path::new("x"), false, None, Some(11));
+        assert_eq!(result, "ab======cd");
+    }
+
+    #[test]
+    fn render_fill_with_null_bytes_in_text() {
+        // Null bytes in literals shouldn't cause issues (no sentinel collision).
+        // The old sentinel-based approach would break on this input.
+        let t = Template::parse("\\u0000{=*}\\u0000").unwrap();
+        let result = t.render(Path::new("x"), false, None, Some(10));
+        // Null bytes have display width 1 per unicode-width, so 2 fixed + 8 fill
+        assert_eq!(result, "\x00========\x00");
+    }
+
+    #[test]
+    fn render_path_separator() {
+        let t = Template::parse("{}").unwrap();
+        let result = t.render(Path::new("a/b/c.txt"), false, Some("::"), None);
+        assert_eq!(result, "a::b::c.txt");
     }
 }

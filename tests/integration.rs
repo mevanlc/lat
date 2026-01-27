@@ -803,9 +803,8 @@ fn line_range_with_number() {
         .arg(f.path())
         .assert()
         .success()
-        .stdout(predicate::str::contains("2\tb"))
-        .stdout(predicate::str::contains("3\tc"))
-        .stdout(predicate::str::contains("4\td"));
+        // Verify right-aligned padding (6-wide number field + tab)
+        .stdout("     2\tb\n     3\tc\n     4\td\n");
 }
 
 #[test]
@@ -1187,6 +1186,81 @@ fn large_file_with_range_and_squeeze() {
         .success()
         .stdout(predicate::str::starts_with("line 1\n"))
         .stdout(predicate::str::contains("line 100\n"));
+}
+
+// --- Range-mode number padding (#4) ---
+
+#[test]
+fn range_number_padding_single_digit() {
+    let f = temp_file("a\nb\nc\n");
+    // Exact output: 6-wide right-aligned number + tab
+    lat()
+        .args(["-n", "-r", "1"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("     1\ta\n");
+}
+
+#[test]
+fn range_number_padding_multi_digit() {
+    // 12 lines, select line 10-12 — verify padding with 2-digit numbers
+    let lines: Vec<String> = (1..=12).map(|i| format!("line{i}")).collect();
+    let content = lines.join("\n") + "\n";
+    let f = temp_file(&content);
+    lat()
+        .args(["-n", "-r", "10:12"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("    10\tline10\n    11\tline11\n    12\tline12\n");
+}
+
+// --- Template: null byte in fill string (#7) ---
+
+#[test]
+fn template_fill_with_null_bytes() {
+    // Ensure null bytes in template don't cause sentinel collision
+    let f = temp_file("hi\n");
+    // \u0000 produces a null byte — this used to collide with the sentinel
+    lat()
+        .args(["-D", "\\u0000{=*}\\n"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("hi"));
+}
+
+// --- Missing coverage: -B, --path-separator, fill remainder (#10) ---
+
+#[test]
+fn absolute_paths_flag() {
+    let f = temp_file("content\n");
+    let abs = std::fs::canonicalize(f.path()).unwrap();
+    lat()
+        .args(["-B", "-D", "{}\\n"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(&format!(
+            "{}\ncontent\n",
+            abs.display()
+        )));
+}
+
+#[test]
+fn path_separator_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_path = dir.path().join("sub").join("test.txt");
+    std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
+    std::fs::write(&file_path, "data\n").unwrap();
+    lat()
+        .args(["--path-separator", "::", "-D", "{}\\n"])
+        .arg(&file_path)
+        .assert()
+        .success()
+        // Path separators should be replaced
+        .stdout(predicate::str::contains("::sub::test.txt"));
 }
 
 // --- Multiple errors continue processing ---
