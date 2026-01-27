@@ -467,9 +467,8 @@ fn write_nonprint_to_end(
 
 /// Run cat on all files, writing to stdout. Returns error strings.
 pub fn cat_files(
-    files: &[std::path::PathBuf],
+    files: &[(std::path::PathBuf, Option<RangeSet>)],
     options: &OutputOptions,
-    ranges: Option<&RangeSet>,
     delimiter: Option<&crate::template::Template>,
     absolute_paths: bool,
     path_separator: Option<&str>,
@@ -480,7 +479,7 @@ pub fn cat_files(
     let mut state = OutputState::new();
     let mut errors = Vec::new();
 
-    for path in files {
+    for (path, ranges) in files {
         // Render delimiter before file content
         if let Some(tmpl) = delimiter {
             let display_path = if path == Path::new("-") {
@@ -495,7 +494,7 @@ pub fn cat_files(
             }
         }
 
-        if let Err(msg) = cat_path(path, options, &mut state, ranges, &mut writer) {
+        if let Err(msg) = cat_path(path, options, &mut state, ranges.as_ref(), &mut writer) {
             errors.push(msg);
         }
     }

@@ -29,6 +29,16 @@ LINE RANGES:
   Ranges are 1-based and apply independently to each file. With -n or -b,
   displayed line numbers match original file positions (so may be non-contiguous).
 
+PER-FILE RANGES (-R):
+  With -R, append @RANGE to any file argument:
+    file.txt@5        Line 5 only
+    file.txt@1:10     Lines 1-10
+    file.txt@:20      First 20 lines
+    file.txt@10:      Line 10 to end
+
+  Files without @ are shown in full. The same file can appear multiple
+  times with different ranges. Use -@RANGE to filter stdin (e.g. -@1:10).
+
 DELIMITER TEMPLATES:
   The default template is: \\R{─*}\\R{}\\R{─*}\\R
   (blank line, full-width rule, filename, rule, blank line)
@@ -102,6 +112,16 @@ struct Args {
     )]
     line_ranges: Vec<String>,
 
+    /// Enable FILE@RANGE syntax for per-file ranges
+    #[arg(
+        short = 'R', long = "at-range",
+        conflicts_with = "line_ranges",
+        long_help = "Enable FILE@RANGE syntax in file arguments for per-file line ranges \
+            (e.g. file.txt@1:10). Files without @RANGE are shown in full. \
+            Use -@RANGE to filter stdin (e.g. -@1:10). Cannot be combined with -r."
+    )]
+    at_range: bool,
+
     /// Show filename delimiter before each file
     #[arg(short = 'N', long = "show-filename")]
     show_filename: bool,
@@ -122,6 +142,38 @@ struct Args {
     path_separator: Option<String>,
 }
 
+/// Parse a file argument with optional @RANGE suffix (used with -R).
+fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String> {
+    // Stdin: bare "-" or "-@RANGE"
+    if arg == "-" {
+        return Ok((PathBuf::from(arg), None));
+    }
+    if let Some(range_part) = arg.strip_prefix("-@") {
+        let range = LineRange::parse(range_part)
+            .map_err(|e| format!("-@{range_part}: {e}"))?;
+        return Ok((PathBuf::from("-"), Some(RangeSet::new(vec![range]))));
+    }
+
+    // If the full string exists as a file on disk, treat as literal filename
+    let full_path = PathBuf::from(arg);
+    if full_path.exists() {
+        return Ok((full_path, None));
+    }
+
+    // Try splitting at last @
+    if let Some(at_pos) = arg.rfind('@') {
+        let path_part = &arg[..at_pos];
+        let range_part = &arg[at_pos + 1..];
+
+        if let Ok(range) = LineRange::parse(range_part) {
+            return Ok((PathBuf::from(path_part), Some(RangeSet::new(vec![range]))));
+        }
+    }
+
+    // No @ or unparseable range: treat as literal filename
+    Ok((PathBuf::from(arg), None))
+}
+
 fn main() {
     // Reset SIGPIPE to default (Rust ignores it). Without this,
     // piping to `head` etc. produces "Broken pipe" errors.
@@ -132,23 +184,45 @@ fn main() {
 
     let args = Args::parse();
 
-    // Parse line ranges
-    let ranges: Vec<LineRange> = match args
-        .line_ranges
-        .iter()
-        .map(|s| LineRange::parse(s))
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("lat: {e}");
-            std::process::exit(1);
+    // Build files with per-file ranges
+    let files_with_ranges: Vec<(PathBuf, Option<RangeSet>)> = if args.at_range {
+        // -R mode: parse FILE@RANGE syntax
+        let mut results = Vec::new();
+        for arg in &args.files {
+            let arg_str = arg.to_string_lossy();
+            match parse_file_at_range(&arg_str) {
+                Ok(parsed) => results.push(parsed),
+                Err(e) => {
+                    eprintln!("lat: {e}");
+                    std::process::exit(1);
+                }
+            }
         }
-    };
-    let range_set = if ranges.is_empty() {
-        None
+        results
     } else {
-        Some(RangeSet::new(ranges))
+        // Normal mode: parse -r flags into global RangeSet, pair with each file
+        let ranges: Vec<LineRange> = match args
+            .line_ranges
+            .iter()
+            .map(|s| LineRange::parse(s))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("lat: {e}");
+                std::process::exit(1);
+            }
+        };
+        let range_set = if ranges.is_empty() {
+            None
+        } else {
+            Some(RangeSet::new(ranges))
+        };
+
+        args.files
+            .iter()
+            .map(|f| (f.clone(), range_set.clone()))
+            .collect()
     };
 
     // Parse delimiter template
@@ -202,9 +276,8 @@ fn main() {
         .unwrap_or(80);
 
     let errors = cat::cat_files(
-        &args.files,
+        &files_with_ranges,
         &options,
-        range_set.as_ref(),
         delimiter_template.as_ref(),
         args.absolute_paths,
         args.path_separator.as_deref(),

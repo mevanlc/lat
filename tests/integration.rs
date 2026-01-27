@@ -1263,6 +1263,195 @@ fn path_separator_flag() {
         .stdout(predicate::str::contains("::sub::test.txt"));
 }
 
+// ===========================================================================
+// -R, --at-range (per-file ranges via FILE@RANGE syntax)
+// ===========================================================================
+
+#[test]
+fn at_range_basic() {
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@2:4"))
+        .assert()
+        .success()
+        .stdout("b\nc\nd\n");
+}
+
+#[test]
+fn at_range_single_line() {
+    let f = temp_file("a\nb\nc\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@2"))
+        .assert()
+        .success()
+        .stdout("b\n");
+}
+
+#[test]
+fn at_range_open_end() {
+    let f = temp_file("a\nb\nc\nd\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@3:"))
+        .assert()
+        .success()
+        .stdout("c\nd\n");
+}
+
+#[test]
+fn at_range_open_start() {
+    let f = temp_file("a\nb\nc\nd\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@:2"))
+        .assert()
+        .success()
+        .stdout("a\nb\n");
+}
+
+#[test]
+fn at_range_no_range_shows_whole_file() {
+    let f = temp_file("a\nb\nc\n");
+    lat()
+        .arg("-R")
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("a\nb\nc\n");
+}
+
+#[test]
+fn at_range_different_ranges_per_file() {
+    let f1 = temp_file("a\nb\nc\n");
+    let f2 = temp_file("x\ny\nz\n");
+    let p1 = f1.path().to_str().unwrap();
+    let p2 = f2.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{p1}@1"))
+        .arg(format!("{p2}@3"))
+        .assert()
+        .success()
+        .stdout("a\nz\n");
+}
+
+#[test]
+fn at_range_same_file_different_ranges() {
+    let f = temp_file("a\nb\nc\nd\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@1:2"))
+        .arg(format!("{path}@3:4"))
+        .assert()
+        .success()
+        .stdout("a\nb\nc\nd\n");
+}
+
+#[test]
+fn at_range_mixed_ranged_and_full() {
+    let f1 = temp_file("a\nb\n");
+    let f2 = temp_file("x\ny\nz\n");
+    let p1 = f1.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{p1}@1"))
+        .arg(f2.path())
+        .assert()
+        .success()
+        .stdout("a\nx\ny\nz\n");
+}
+
+#[test]
+fn at_range_with_numbering() {
+    let f = temp_file("a\nb\nc\nd\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .args(["-R", "-n"])
+        .arg(format!("{path}@2:3"))
+        .assert()
+        .success()
+        .stdout("     2\tb\n     3\tc\n");
+}
+
+#[test]
+fn at_range_stdin_bare_works() {
+    lat()
+        .arg("-R")
+        .arg("-")
+        .write_stdin("hello\n")
+        .assert()
+        .success()
+        .stdout("hello\n");
+}
+
+#[test]
+fn at_range_stdin_with_range() {
+    lat()
+        .arg("-R")
+        .arg("--")
+        .arg("-@2:3")
+        .write_stdin("a\nb\nc\nd\ne\n")
+        .assert()
+        .success()
+        .stdout("b\nc\n");
+}
+
+#[test]
+fn at_range_conflicts_with_r() {
+    let f = temp_file("a\n");
+    lat()
+        .args(["-R", "-r", "1"])
+        .arg(f.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with"));
+}
+
+#[test]
+fn at_range_literal_filename_with_at() {
+    // If a file literally named "something@1:10" exists, treat as literal
+    let dir = tempfile::tempdir().unwrap();
+    let weird_name = dir.path().join("file@1:10");
+    std::fs::write(&weird_name, "content\n").unwrap();
+    lat()
+        .arg("-R")
+        .arg(&weird_name)
+        .assert()
+        .success()
+        .stdout("content\n");
+}
+
+#[test]
+fn at_range_invalid_range_fallback() {
+    // Invalid range after @ → treat whole string as filename → file not found
+    lat()
+        .arg("-R")
+        .arg("/nonexistent@notarange")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No such file"));
+}
+
+#[test]
+fn at_range_with_delimiter() {
+    let f = temp_file("a\nb\nc\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .args(["-R", "-D", "{/}\\n"])
+        .arg(format!("{path}@2"))
+        .assert()
+        .success()
+        // Delimiter should show the filename, not the @range suffix
+        .stdout(predicate::str::contains("b\n"));
+}
+
 // --- Multiple errors continue processing ---
 
 #[test]
