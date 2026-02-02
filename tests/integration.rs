@@ -1452,6 +1452,31 @@ fn at_range_with_delimiter() {
         .stdout(predicate::str::contains("b\n"));
 }
 
+// ===========================================================================
+// -l, --lat (shorthand for -RnN)
+// ===========================================================================
+
+#[test]
+fn lat_mode_implies_r_n_n() {
+    let f = temp_file("a\nb\nc\nd\n");
+    let path = f.path().to_str().unwrap();
+    let basename = f.path().file_name().unwrap().to_str().unwrap();
+    let out = lat()
+        .arg("-l")
+        .arg(format!("{path}@2:3"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    // -n: line numbers present
+    assert!(stdout.contains("     2\tb\n"), "expected numbered lines");
+    assert!(stdout.contains("     3\tc\n"), "expected numbered lines");
+    // -N: delimiter with filename present
+    assert!(stdout.contains(basename), "expected filename delimiter");
+    // -R: only lines 2-3, not line 1 or 4
+    assert!(!stdout.contains("\ta\n"), "line 1 should be filtered out");
+    assert!(!stdout.contains("\td\n"), "line 4 should be filtered out");
+}
+
 // --- Multiple errors continue processing ---
 
 #[test]

@@ -122,6 +122,15 @@ struct Args {
     )]
     at_range: bool,
 
+    /// Equivalent to -RnN
+    #[arg(
+        short = 'l', long = "lat",
+        conflicts_with = "line_ranges",
+        long_help = "Shorthand for -RnN: enable per-file @RANGE syntax, \
+            number all lines, and show filename delimiters."
+    )]
+    lat_mode: bool,
+
     /// Show filename delimiter before each file
     #[arg(short = 'N', long = "show-filename")]
     show_filename: bool,
@@ -185,7 +194,7 @@ fn main() {
     let args = Args::parse();
 
     // Build files with per-file ranges
-    let files_with_ranges: Vec<(PathBuf, Option<RangeSet>)> = if args.at_range {
+    let files_with_ranges: Vec<(PathBuf, Option<RangeSet>)> = if args.at_range || args.lat_mode {
         // -R mode: parse FILE@RANGE syntax
         let mut results = Vec::new();
         for arg in &args.files {
@@ -226,7 +235,7 @@ fn main() {
     };
 
     // Parse delimiter template
-    let show_filename = args.show_filename || args.delimiter.is_some();
+    let show_filename = args.show_filename || args.lat_mode || args.delimiter.is_some();
     let delimiter_template = if show_filename {
         let tmpl_str = args
             .delimiter
@@ -251,7 +260,7 @@ fn main() {
 
     let number = if args.number_nonblank {
         NumberingMode::NonEmpty
-    } else if args.number {
+    } else if args.number || args.lat_mode {
         NumberingMode::All
     } else {
         NumberingMode::None

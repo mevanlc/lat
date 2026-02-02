@@ -68,6 +68,10 @@ notation for non-printing bytes, except for LF and TAB.
 .B \-u
 Ignored (present for compatibility).
 .TP
+.BR \-l ", " \-\-lat
+Equivalent to
+.BR \-RnN .
+.TP
 .BR \-r ", " \-\-line\-range " " \fIRANGE\fR
 Display only lines that fall within
 .IR RANGE .
@@ -75,6 +79,22 @@ This option may be repeated; lines are shown if they fall within any range.
 See
 .B LINE RANGES
 below.
+.TP
+.BR \-R ", " \-\-at\-range
+Enable
+.B FILE@RANGE
+syntax in file arguments for per-file line ranges
+(e.g.\&
+.BR file.txt@1:10 ).
+Files without
+.B @RANGE
+are shown in full.
+Use
+.B \-@RANGE
+to filter stdin (e.g.\&
+.BR \-@1:10 ).
+Cannot be combined with
+.BR \-r .
 .TP
 .BR \-N ", " \-\-show\-filename
 Print a delimiter before each file.
@@ -190,6 +210,13 @@ Concatenate a file:
 .IP
 .nf
 lat file.txt
+.fi
+.PP
+Show lines 1\(en10 of one file and lines 50\(en60 of another, with
+line numbers and filename delimiters:
+.IP
+.nf
+lat \-l src/main.rs@1:10 src/cat.rs@50:60
 .fi
 .PP
 Show only lines 10 through 20:
