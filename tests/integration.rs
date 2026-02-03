@@ -851,14 +851,14 @@ fn range_entire_file() {
         .stdout("a\nb\nc\n");
 }
 
-// --- Filename delimiter ---
+// --- Filename separator ---
 
 #[test]
 fn show_filename_custom_template() {
     let f = temp_file("hello\n");
     let path_str = f.path().to_str().unwrap();
     lat()
-        .args(["-D", "=== {} ===\\n"])
+        .args(["-S", "=== {} ===\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -872,7 +872,7 @@ fn show_filename_basename_placeholder() {
     let f = temp_file("hello\n");
     let basename = f.path().file_name().unwrap().to_str().unwrap();
     lat()
-        .args(["-D", "### {/}\\n"])
+        .args(["-S", "### {/}\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -882,10 +882,10 @@ fn show_filename_basename_placeholder() {
 }
 
 #[test]
-fn delimiter_implies_show_filename() {
+fn separator_implies_show_filename() {
     let f = temp_file("hi\n");
     lat()
-        .args(["-D", "[{}]\\n"])
+        .args(["-S", "[{}]\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -894,7 +894,7 @@ fn delimiter_implies_show_filename() {
 }
 
 #[test]
-fn show_filename_default_delimiter() {
+fn show_filename_default_separator() {
     let f = temp_file("hi\n");
     let path_str = f.path().to_str().unwrap();
     lat()
@@ -930,7 +930,7 @@ fn show_filename_multiple_files() {
 fn show_filename_parent_placeholder() {
     let f = temp_file("x\n");
     lat()
-        .args(["-D", "{//}\\n"])
+        .args(["-S", "{//}\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -947,7 +947,7 @@ fn show_filename_no_ext_placeholder() {
     let path_str = path.to_str().unwrap();
     let no_ext = &path_str[..path_str.len() - 4]; // strip ".txt"
     lat()
-        .args(["-D", "{.}\\n"])
+        .args(["-S", "{.}\\n"])
         .arg(&path)
         .assert()
         .success()
@@ -1004,7 +1004,7 @@ fn zero_range_error() {
 #[test]
 fn invalid_template_error() {
     lat()
-        .args(["-D", "{unclosed"])
+        .args(["-S", "{unclosed"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("unclosed placeholder"));
@@ -1013,7 +1013,7 @@ fn invalid_template_error() {
 #[test]
 fn invalid_template_unknown_escape() {
     lat()
-        .args(["-D", "\\q"])
+        .args(["-S", "\\q"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("unknown escape"));
@@ -1224,7 +1224,7 @@ fn template_fill_with_null_bytes() {
     let f = temp_file("hi\n");
     // \u0000 produces a null byte — this used to collide with the sentinel
     lat()
-        .args(["-D", "\\u0000{=*}\\n"])
+        .args(["-S", "\\u0000{=*}\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -1238,7 +1238,7 @@ fn absolute_paths_flag() {
     let f = temp_file("content\n");
     let abs = std::fs::canonicalize(f.path()).unwrap();
     lat()
-        .args(["-B", "-D", "{}\\n"])
+        .args(["-B", "-S", "{}\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -1255,7 +1255,7 @@ fn path_separator_flag() {
     std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
     std::fs::write(&file_path, "data\n").unwrap();
     lat()
-        .args(["--path-separator", "::", "-D", "{}\\n"])
+        .args(["--path-separator", "::", "-S", "{}\\n"])
         .arg(&file_path)
         .assert()
         .success()
@@ -1440,15 +1440,15 @@ fn at_range_invalid_range_fallback() {
 }
 
 #[test]
-fn at_range_with_delimiter() {
+fn at_range_with_separator() {
     let f = temp_file("a\nb\nc\n");
     let path = f.path().to_str().unwrap();
     lat()
-        .args(["-R", "-D", "{/}\\n"])
+        .args(["-R", "-S", "{/}\\n"])
         .arg(format!("{path}@2"))
         .assert()
         .success()
-        // Delimiter should show the filename, not the @range suffix
+        // Separator should show the filename, not the @range suffix
         .stdout(predicate::str::contains("b\n"));
 }
 
@@ -1470,11 +1470,116 @@ fn lat_mode_implies_r_n_n() {
     // -n: line numbers present
     assert!(stdout.contains("     2\tb\n"), "expected numbered lines");
     assert!(stdout.contains("     3\tc\n"), "expected numbered lines");
-    // -N: delimiter with filename present
-    assert!(stdout.contains(basename), "expected filename delimiter");
+    // -N: separator with filename present
+    assert!(stdout.contains(basename), "expected filename separator");
     // -R: only lines 2-3, not line 1 or 4
     assert!(!stdout.contains("\ta\n"), "line 1 should be filtered out");
     assert!(!stdout.contains("\td\n"), "line 4 should be filtered out");
+}
+
+// ===========================================================================
+// -D, --dir (directory listing)
+// ===========================================================================
+
+#[test]
+fn dir_mode_lists_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("aaa.txt"), "").unwrap();
+    std::fs::write(dir.path().join("bbb.txt"), "").unwrap();
+    std::fs::create_dir(dir.path().join("ccc")).unwrap();
+    lat()
+        .arg("-D")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stdout("aaa.txt\nbbb.txt\nccc/\n");
+}
+
+#[test]
+fn dir_mode_shows_symlink_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file.txt");
+    std::fs::write(&file, "").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&file, dir.path().join("link")).unwrap();
+    #[cfg(unix)]
+    {
+        lat()
+            .arg("-D")
+            .arg(dir.path())
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("file.txt\n"))
+            .stdout(predicate::str::contains("link@\n"));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn dir_mode_shows_executable_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("script.sh");
+    std::fs::write(&file, "#!/bin/sh\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    lat()
+        .arg("-D")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("script.sh*\n"));
+}
+
+#[test]
+#[cfg(unix)]
+fn dir_mode_shows_fifo_suffix() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("pipe");
+    Command::new("mkfifo").arg(&fifo).status().unwrap();
+    lat()
+        .arg("-D")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("pipe|\n"));
+}
+
+#[test]
+fn dir_without_d_flag_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    lat()
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Is a directory"));
+}
+
+#[test]
+fn lat_mode_implies_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("hello.txt"), "").unwrap();
+    lat()
+        .arg("-l")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("hello.txt\n"));
+}
+
+#[test]
+fn dir_mode_at_range_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "").unwrap();
+    // -R with @RANGE on a directory: range is silently ignored, full listing shown
+    let dir_arg = format!("{}@1", dir.path().display());
+    lat()
+        .args(["-D", "-R"])
+        .arg(&dir_arg)
+        .assert()
+        .success()
+        .stdout("a.txt\nb.txt\n");
 }
 
 // --- Multiple errors continue processing ---

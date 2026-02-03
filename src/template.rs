@@ -341,7 +341,7 @@ fn parse_placeholder(
     }
 }
 
-pub const DEFAULT_DELIMITER: &str = "\\R{─*}\\R{}\\R{─*}\\R";
+pub const DEFAULT_SEPARATOR: &str = "\\R{─*}\\R{}\\R{─*}\\R";
 
 #[cfg(test)]
 mod tests {
@@ -474,7 +474,7 @@ mod tests {
 
     #[test]
     fn render_default_delimiter() {
-        let t = Template::parse(DEFAULT_DELIMITER).unwrap();
+        let t = Template::parse(DEFAULT_SEPARATOR).unwrap();
         let result = t.render(Path::new("foo.txt"), false, None, Some(20));
         let lines: Vec<&str> = result.split('\n').collect();
         assert_eq!(lines.len(), 5);

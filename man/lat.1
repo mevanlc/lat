@@ -21,7 +21,7 @@ flags,
 .B lat
 can:
 .IP \(bu 2
-print a delimiter (optionally templated) before each file
+print a separator (optionally templated) before each file
 .IP \(bu 2
 filter output to specific line ranges
 .SH OPTIONS
@@ -70,7 +70,7 @@ Ignored (present for compatibility).
 .TP
 .BR \-l ", " \-\-lat
 Equivalent to
-.BR \-RnN .
+.BR \-RNDn .
 .TP
 .BR \-r ", " \-\-line\-range " " \fIRANGE\fR
 Display only lines that fall within
@@ -96,18 +96,47 @@ to filter stdin (e.g.\&
 Cannot be combined with
 .BR \-r .
 .TP
+.BR \-D ", " \-\-dir
+Enable passing directory names to
+.BR lat .
+Otherwise
+.B lat
+produces an error when passed the path to a directory.
+The directory is displayed in a manner similar to how files are displayed,
+with the \(lqcontent\(rq being roughly equivalent to
+.BR "ls \-1F" :
+entries are listed one per line, sorted alphabetically, with type suffixes:
+.B /
+for directories,
+.B @
+for symbolic links,
+.B =
+for sockets,
+.B |
+for FIFOs,
+.B *
+for executable files.
+With
+.BR \-R :
+any
+.B @RANGE
+suffix on a directory is silently ignored.
+.B \-l
+implies
+.BR \-D .
+.TP
 .BR \-N ", " \-\-show\-filename
-Print a delimiter before each file.
+Print a separator before each file.
 Standard input is shown as
 .BR <stdin> .
 .TP
-.BR \-D ", " \-\-delimiter " " \fITEMPLATE\fR
-Delimiter template.
+.BR \-S ", " \-\-separator " " \fITEMPLATE\fR
+Separator template.
 Implies
 .BR \-N .
 .TP
 .BR \-B ", " \-\-absolute\-paths
-Use absolute paths when rendering filename placeholders in a delimiter template.
+Use absolute paths when rendering filename placeholders in a separator template.
 .TP
 .BR \-\-path\-separator " " \fISTRING\fR
 Replace the OS path separator in filename placeholders with
@@ -146,11 +175,11 @@ through end of file.
 When range filtering is active and line numbering is enabled
 (\-n or \-b), displayed line numbers match the original file line numbers
 (so they may be non-contiguous).
-.SH DELIMITER TEMPLATES
+.SH SEPARATOR TEMPLATES
 The
-.BR \-N / \-D
-delimiter is rendered once before each file's content.
-The default delimiter is:
+.BR \-N / \-S
+separator is rendered once before each file's content.
+The default separator is:
 .IP
 .BR "\eR{─*}\eR{}\eR{─*}\eR"
 .PP
@@ -213,7 +242,7 @@ lat file.txt
 .fi
 .PP
 Show lines 1\(en10 of one file and lines 50\(en60 of another, with
-line numbers and filename delimiters:
+line numbers and filename separators:
 .IP
 .nf
 lat \-l src/main.rs@1:10 src/cat.rs@50:60
@@ -234,13 +263,13 @@ lat \-r 1:3 \-r 10: file.txt
 Print a header before each file using only the basename:
 .IP
 .nf
-lat \-D "== {/} ==\\en" a.txt b.txt
+lat \-S "== {/} ==\\en" a.txt b.txt
 .fi
 .PP
 Use absolute paths and replace path separators:
 .IP
 .nf
-lat \-B \-\-path\-separator :: \-D "{//}\\en" path/to/file.txt
+lat \-B \-\-path\-separator :: \-S "{//}\\en" path/to/file.txt
 .fi
 .SH EXIT STATUS
 .B lat

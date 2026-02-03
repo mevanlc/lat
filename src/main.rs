@@ -16,7 +16,7 @@ use template::Template;
     about = "cat with extras",
     long_about = "Concatenate FILE(s) to standard output, like cat(1).\n\n\
         In addition to common cat flags, lat can filter output to specific line \
-        ranges and print a configurable delimiter before each file.",
+        ranges and print a configurable separator before each file.",
     args_override_self = true,
     after_long_help = "\
 LINE RANGES:
@@ -39,7 +39,7 @@ PER-FILE RANGES (-R):
   Files without @ are shown in full. The same file can appear multiple
   times with different ranges. Use -@RANGE to filter stdin (e.g. -@1:10).
 
-DELIMITER TEMPLATES:
+SEPARATOR TEMPLATES:
   The default template is: \\R{─*}\\R{}\\R{─*}\\R
   (blank line, full-width rule, filename, rule, blank line)
 
@@ -55,7 +55,7 @@ DELIMITER TEMPLATES:
   Escapes: \\n \\r \\t \\f \\\\ \\{ \\uNNNN \\R (platform newline)
   Inside placeholders: \\} for literal }, \\\\ for literal \\
 
-  Standard input is shown as <stdin> in delimiters."
+  Standard input is shown as <stdin> in separators."
 )]
 struct Args {
     /// Files to concatenate (- for stdin)
@@ -122,31 +122,42 @@ struct Args {
     )]
     at_range: bool,
 
-    /// Equivalent to -RnN
+    /// Equivalent to -RNDn
     #[arg(
         short = 'l', long = "lat",
         conflicts_with = "line_ranges",
-        long_help = "Shorthand for -RnN: enable per-file @RANGE syntax, \
-            number all lines, and show filename delimiters."
+        long_help = "Shorthand for -RNDn: enable per-file @RANGE syntax, \
+            number all lines, show filename separators, and enable directory listing."
     )]
     lat_mode: bool,
 
-    /// Show filename delimiter before each file
+    /// Enable directory listing
+    #[arg(
+        short = 'D', long = "dir",
+        long_help = "Enable passing directory names to lat. Otherwise lat produces \
+            an error when passed the path to a directory. Lat will display the \
+            directory in a manner similar to how it displays files, with the \
+            \"content\" being roughly equivalent to default `ls -1F <dir>`. \
+            With -R: any @RANGE suffix is silently ignored. -l implies -D."
+    )]
+    dir_mode: bool,
+
+    /// Show filename separator before each file
     #[arg(short = 'N', long = "show-filename")]
     show_filename: bool,
 
-    /// Delimiter template (implies -N)
+    /// Separator template (implies -N)
     #[arg(
-        short = 'D', long = "delimiter", value_name = "TEMPLATE",
-        long_help = "Set delimiter template (implies -N). See DELIMITER TEMPLATES."
+        short = 'S', long = "separator", value_name = "TEMPLATE",
+        long_help = "Set separator template (implies -N). See SEPARATOR TEMPLATES."
     )]
-    delimiter: Option<String>,
+    separator: Option<String>,
 
-    /// Use absolute paths in filename placeholders
+    /// Use absolute paths in separator placeholders
     #[arg(short = 'B', long = "absolute-paths")]
     absolute_paths: bool,
 
-    /// Replace OS path separator in filename placeholders
+    /// Replace OS path separator in placeholders
     #[arg(long = "path-separator", value_name = "STRING")]
     path_separator: Option<String>,
 }
@@ -234,13 +245,13 @@ fn main() {
             .collect()
     };
 
-    // Parse delimiter template
-    let show_filename = args.show_filename || args.lat_mode || args.delimiter.is_some();
-    let delimiter_template = if show_filename {
+    // Parse separator template
+    let show_filename = args.show_filename || args.lat_mode || args.separator.is_some();
+    let separator_template = if show_filename {
         let tmpl_str = args
-            .delimiter
+            .separator
             .as_deref()
-            .unwrap_or(template::DEFAULT_DELIMITER);
+            .unwrap_or(template::DEFAULT_SEPARATOR);
         match Template::parse(tmpl_str) {
             Ok(t) => Some(t),
             Err(e) => {
@@ -266,12 +277,15 @@ fn main() {
         NumberingMode::None
     };
 
+    let list_dirs = args.dir_mode || args.lat_mode;
+
     let options = OutputOptions {
         number,
         squeeze_blank: args.squeeze_blank,
         show_tabs,
         show_ends,
         show_nonprint,
+        list_dirs,
     };
 
     // Terminal width: tty > $COLUMNS > 80
@@ -287,7 +301,7 @@ fn main() {
     let errors = cat::cat_files(
         &files_with_ranges,
         &options,
-        delimiter_template.as_ref(),
+        separator_template.as_ref(),
         args.absolute_paths,
         args.path_separator.as_deref(),
         Some(terminal_width),

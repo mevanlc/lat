@@ -17,6 +17,7 @@ pub struct OutputOptions {
     pub show_tabs: bool,
     pub show_ends: bool,
     pub show_nonprint: bool,
+    pub list_dirs: bool,
 }
 
 impl OutputOptions {
@@ -186,6 +187,9 @@ pub fn cat_path(
             cat_reader(stdin.lock(), options, state, ranges, false, writer)
         }
         Ok(InputType::Directory) => {
+            if options.list_dirs {
+                return list_directory(path, writer);
+            }
             return Err(format!("{}: Is a directory", path.display()));
         }
         #[cfg(unix)]
@@ -202,6 +206,65 @@ pub fn cat_path(
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
     result.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Get the ls -F style suffix for a file type.
+/// Order matches ls: directory, symlink, socket, fifo, executable, regular.
+#[cfg(unix)]
+fn classify_suffix(ft: &std::fs::FileType, mode: u32) -> &'static str {
+    use std::os::unix::fs::FileTypeExt;
+    if ft.is_dir() {
+        "/"
+    } else if ft.is_symlink() {
+        "@"
+    } else if ft.is_socket() {
+        "="
+    } else if ft.is_fifo() {
+        "|"
+    } else if ft.is_file() && (mode & 0o111) != 0 {
+        "*"
+    } else {
+        ""
+    }
+}
+
+#[cfg(not(unix))]
+fn classify_suffix(ft: &std::fs::FileType, _mode: u32) -> &'static str {
+    if ft.is_dir() {
+        "/"
+    } else if ft.is_symlink() {
+        "@"
+    } else {
+        ""
+    }
+}
+
+fn list_directory(path: &Path, writer: &mut impl Write) -> Result<(), String> {
+    let mut entries: Vec<_> = fs::read_dir(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            let ft = entry.file_type().ok()?;
+            // Get mode for executable check; symlink_metadata to avoid following symlinks
+            #[cfg(unix)]
+            let mode = {
+                use std::os::unix::fs::PermissionsExt;
+                entry.metadata().map(|m| m.permissions().mode()).unwrap_or(0)
+            };
+            #[cfg(not(unix))]
+            let mode = 0u32;
+            let suffix = classify_suffix(&ft, mode);
+            Some((name, suffix))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, suffix) in &entries {
+        writer
+            .write_all(format!("{name}{suffix}\n").as_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 fn cat_reader<R: Read>(
@@ -469,7 +532,7 @@ fn write_nonprint_to_end(
 pub fn cat_files(
     files: &[(std::path::PathBuf, Option<RangeSet>)],
     options: &OutputOptions,
-    delimiter: Option<&crate::template::Template>,
+    separator: Option<&crate::template::Template>,
     absolute_paths: bool,
     path_separator: Option<&str>,
     terminal_width: Option<usize>,
@@ -480,8 +543,8 @@ pub fn cat_files(
     let mut errors = Vec::new();
 
     for (path, ranges) in files {
-        // Render delimiter before file content
-        if let Some(tmpl) = delimiter {
+        // Render separator before file content
+        if let Some(tmpl) = separator {
             let display_path = if path == Path::new("-") {
                 Path::new("<stdin>")
             } else {
