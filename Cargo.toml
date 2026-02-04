@@ -1,7 +1,19 @@
 [package]
-name = "lat"
+name = "lat-cat"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "cat with line ranges, file separators, and directory listing"
+authors = ["Mike Clark <mevanlc@gmail.com>"]
+license = "MIT"
+repository = "https://github.com/mevanlc/lat"
+keywords = ["cat", "cli", "terminal", "utility"]
+categories = ["command-line-utilities"]
+exclude = ["/.github", "/man"]
+
+[[bin]]
+name = "lat"
+path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

@@ -122,7 +122,7 @@ struct Args {
     )]
     at_range: bool,
 
-    /// Equivalent to -RNDn
+    /// Equivalent to `-RNDn`
     #[arg(
         short = 'l', long = "lat",
         conflicts_with = "line_ranges",

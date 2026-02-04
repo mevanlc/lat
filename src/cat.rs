@@ -138,7 +138,7 @@ impl OutputState {
         }
     }
 
-    /// Reset per-file state (file_line counter), keep cross-file state (line_number etc.)
+    /// Reset per-file state (`file_line` counter), keep cross-file state (`line_number` etc.)
     pub fn new_file(&mut self) {
         self.file_line = 0;
         self.skipping_line = false;
@@ -211,7 +211,7 @@ pub fn cat_path(
 /// Get the ls -F style suffix for a file type.
 /// Order matches ls: directory, symlink, socket, fifo, executable, regular.
 #[cfg(unix)]
-fn classify_suffix(ft: &std::fs::FileType, mode: u32) -> &'static str {
+fn classify_suffix(ft: std::fs::FileType, mode: u32) -> &'static str {
     use std::os::unix::fs::FileTypeExt;
     if ft.is_dir() {
         "/"
@@ -229,7 +229,7 @@ fn classify_suffix(ft: &std::fs::FileType, mode: u32) -> &'static str {
 }
 
 #[cfg(not(unix))]
-fn classify_suffix(ft: &std::fs::FileType, _mode: u32) -> &'static str {
+fn classify_suffix(ft: std::fs::FileType, _mode: u32) -> &'static str {
     if ft.is_dir() {
         "/"
     } else if ft.is_symlink() {
@@ -254,7 +254,7 @@ fn list_directory(path: &Path, writer: &mut impl Write) -> Result<(), String> {
             };
             #[cfg(not(unix))]
             let mode = 0u32;
-            let suffix = classify_suffix(&ft, mode);
+            let suffix = classify_suffix(ft, mode);
             Some((name, suffix))
         })
         .collect();
@@ -289,7 +289,7 @@ fn write_fast(reader: &mut impl Read, writer: &mut impl Write) -> io::Result<()>
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => writer.write_all(&buf[..n])?,
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
     }
@@ -383,7 +383,7 @@ fn write_lines(
             }
             state.one_blank_kept = false;
             if state.at_line_start && options.number != NumberingMode::None {
-                if !ranges.is_some() {
+                if ranges.is_none() {
                     // Normal mode: sequential numbering
                     state.line_number.write(writer)?;
                     state.line_number.increment();
@@ -416,14 +416,12 @@ fn write_lines(
 }
 
 /// Skip past the next newline (or to end of buffer).
-/// Returns (next_position, found_newline).
+/// Returns `(next_position, found_newline)`.
 fn skip_to_newline(buf: &[u8], from: usize) -> (usize, bool) {
-    for i in from..buf.len() {
-        if buf[i] == b'\n' {
-            return (i + 1, true);
-        }
+    match memchr::memchr(b'\n', &buf[from..]) {
+        Some(offset) => (from + offset + 1, true),
+        None => (buf.len(), false),
     }
-    (buf.len(), false)
 }
 
 fn write_new_line(
@@ -467,39 +465,33 @@ fn write_end(
 }
 
 fn write_to_end(in_buf: &[u8], writer: &mut impl Write) -> io::Result<usize> {
-    match memchr2(b'\n', b'\r', in_buf) {
-        Some(p) => {
-            writer.write_all(&in_buf[..p])?;
-            Ok(p)
-        }
-        None => {
-            writer.write_all(in_buf)?;
-            Ok(in_buf.len())
-        }
+    if let Some(p) = memchr2(b'\n', b'\r', in_buf) {
+        writer.write_all(&in_buf[..p])?;
+        Ok(p)
+    } else {
+        writer.write_all(in_buf)?;
+        Ok(in_buf.len())
     }
 }
 
 fn write_tab_to_end(mut in_buf: &[u8], writer: &mut impl Write) -> io::Result<usize> {
     let mut count = 0;
     loop {
-        match in_buf
+        if let Some(p) = in_buf
             .iter()
             .position(|c| *c == b'\n' || *c == b'\t' || *c == b'\r')
         {
-            Some(p) => {
-                writer.write_all(&in_buf[..p])?;
-                if in_buf[p] == b'\t' {
-                    writer.write_all(b"^I")?;
-                    in_buf = &in_buf[p + 1..];
-                    count += p + 1;
-                } else {
-                    return Ok(count + p);
-                }
+            writer.write_all(&in_buf[..p])?;
+            if in_buf[p] == b'\t' {
+                writer.write_all(b"^I")?;
+                in_buf = &in_buf[p + 1..];
+                count += p + 1;
+            } else {
+                return Ok(count + p);
             }
-            None => {
-                writer.write_all(in_buf)?;
-                return Ok(in_buf.len() + count);
-            }
+        } else {
+            writer.write_all(in_buf)?;
+            return Ok(in_buf.len() + count);
         }
     }
 }
@@ -550,7 +542,9 @@ pub fn cat_files(
             } else {
                 path.as_path()
             };
-            let rendered = tmpl.render(display_path, absolute_paths, path_separator, terminal_width);
+            // Add "/" suffix for directories in separator display
+            let suffix = if path.is_dir() { Some("/") } else { None };
+            let rendered = tmpl.render(display_path, absolute_paths, path_separator, terminal_width, suffix);
             if let Err(e) = writer.write_all(rendered.as_bytes()) {
                 errors.push(format!("{e}"));
                 continue;

@@ -54,6 +54,7 @@ impl Template {
         absolute: bool,
         path_separator: Option<&str>,
         terminal_width: Option<usize>,
+        suffix: Option<&str>,
     ) -> String {
         let path = if absolute {
             std::fs::canonicalize(file_path)
@@ -61,6 +62,7 @@ impl Template {
         } else {
             file_path.to_path_buf()
         };
+        let suffix = suffix.unwrap_or("");
 
         // Pass 1: expand all fixed-width parts into segments, keeping fills separate
         enum Segment {
@@ -83,11 +85,11 @@ impl Template {
             match part {
                 TemplatePart::Literal(s) => push_text(&mut segments, s),
                 TemplatePart::PathFull => {
-                    push_text(&mut segments, &format_path(&path, path_separator));
+                    push_text(&mut segments, &format!("{}{suffix}", format_path(&path, path_separator)));
                 }
                 TemplatePart::PathBasename => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    push_text(&mut segments, &apply_separator(&name, path_separator));
+                    push_text(&mut segments, &format!("{}{suffix}", apply_separator(&name, path_separator)));
                 }
                 TemplatePart::PathParent => {
                     let parent = path
@@ -99,7 +101,7 @@ impl Template {
                 TemplatePart::PathNoExt => {
                     let s = path.display().to_string();
                     let no_ext = strip_extension(&s);
-                    push_text(&mut segments, &apply_separator(&no_ext, path_separator));
+                    push_text(&mut segments, &format!("{}{suffix}", apply_separator(&no_ext, path_separator)));
                 }
                 TemplatePart::PathBasenameNoExt => {
                     let name = path
@@ -107,7 +109,7 @@ impl Template {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    push_text(&mut segments, &apply_separator(&name, path_separator));
+                    push_text(&mut segments, &format!("{}{suffix}", apply_separator(&name, path_separator)));
                 }
                 TemplatePart::RepeatFixed(s, n) => {
                     let repeated: String = s.repeat(*n);
@@ -409,49 +411,49 @@ mod tests {
     #[test]
     fn render_simple_path() {
         let t = Template::parse("file: {}").unwrap();
-        let result = t.render(Path::new("foo/bar.txt"), false, None, None);
+        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None);
         assert_eq!(result, "file: foo/bar.txt");
     }
 
     #[test]
     fn render_basename() {
         let t = Template::parse("{/}").unwrap();
-        let result = t.render(Path::new("foo/bar.txt"), false, None, None);
+        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None);
         assert_eq!(result, "bar.txt");
     }
 
     #[test]
     fn render_parent() {
         let t = Template::parse("{//}").unwrap();
-        let result = t.render(Path::new("foo/bar.txt"), false, None, None);
+        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None);
         assert_eq!(result, "foo");
     }
 
     #[test]
     fn render_no_ext() {
         let t = Template::parse("{.}").unwrap();
-        let result = t.render(Path::new("foo/bar.txt"), false, None, None);
+        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None);
         assert_eq!(result, "foo/bar");
     }
 
     #[test]
     fn render_basename_no_ext() {
         let t = Template::parse("{/.}").unwrap();
-        let result = t.render(Path::new("foo/bar.txt"), false, None, None);
+        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None);
         assert_eq!(result, "bar");
     }
 
     #[test]
     fn render_repeat_fixed() {
         let t = Template::parse("{─*5}").unwrap();
-        let result = t.render(Path::new("x"), false, None, None);
+        let result = t.render(Path::new("x"), false, None, None, None);
         assert_eq!(result, "─────");
     }
 
     #[test]
     fn render_fill_with_width() {
         let t = Template::parse("ab{=*}cd").unwrap();
-        let result = t.render(Path::new("x"), false, None, Some(10));
+        let result = t.render(Path::new("x"), false, None, Some(10), None);
         // "ab" (2) + "cd" (2) = 4 fixed. 10-4=6 fill chars of "="
         assert_eq!(result, "ab======cd");
     }
@@ -459,7 +461,7 @@ mod tests {
     #[test]
     fn render_two_fills_on_one_line() {
         let t = Template::parse("{=*}XX{=*}").unwrap();
-        let result = t.render(Path::new("x"), false, None, Some(10));
+        let result = t.render(Path::new("x"), false, None, Some(10), None);
         // "XX" = 2 fixed. 10-2=8, split between 2 fills = 4 each
         assert_eq!(result, "====XX====");
     }
@@ -467,7 +469,7 @@ mod tests {
     #[test]
     fn render_fill_multiline() {
         let t = Template::parse("{=*}\\n{}\\n{=*}").unwrap();
-        let result = t.render(Path::new("hi"), false, None, Some(10));
+        let result = t.render(Path::new("hi"), false, None, Some(10), None);
         // Line 1: all fill, 10 chars. Line 2: "hi" no fill. Line 3: all fill, 10 chars.
         assert_eq!(result, "==========\nhi\n==========");
     }
@@ -475,7 +477,7 @@ mod tests {
     #[test]
     fn render_default_delimiter() {
         let t = Template::parse(DEFAULT_SEPARATOR).unwrap();
-        let result = t.render(Path::new("foo.txt"), false, None, Some(20));
+        let result = t.render(Path::new("foo.txt"), false, None, Some(20), None);
         let lines: Vec<&str> = result.split('\n').collect();
         assert_eq!(lines.len(), 5);
         assert_eq!(lines[0], ""); // leading \R
@@ -488,7 +490,7 @@ mod tests {
         // Width 11, fixed "ab" (2) + "cd" (2) = 4, remaining 7 for fill "==" (width 2)
         // 7 / 2 = 3 reps (6 chars), remainder truncated
         let t = Template::parse("ab{==*}cd").unwrap();
-        let result = t.render(Path::new("x"), false, None, Some(11));
+        let result = t.render(Path::new("x"), false, None, Some(11), None);
         assert_eq!(result, "ab======cd");
     }
 
@@ -497,7 +499,7 @@ mod tests {
         // Null bytes in literals shouldn't cause issues (no sentinel collision).
         // The old sentinel-based approach would break on this input.
         let t = Template::parse("\\u0000{=*}\\u0000").unwrap();
-        let result = t.render(Path::new("x"), false, None, Some(10));
+        let result = t.render(Path::new("x"), false, None, Some(10), None);
         // Null bytes have display width 1 per unicode-width, so 2 fixed + 8 fill
         assert_eq!(result, "\x00========\x00");
     }
@@ -505,7 +507,7 @@ mod tests {
     #[test]
     fn render_path_separator() {
         let t = Template::parse("{}").unwrap();
-        let result = t.render(Path::new("a/b/c.txt"), false, Some("::"), None);
+        let result = t.render(Path::new("a/b/c.txt"), false, Some("::"), None, None);
         assert_eq!(result, "a::b::c.txt");
     }
 }
