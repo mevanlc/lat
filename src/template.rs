@@ -227,10 +227,13 @@ fn parse_escape(
     _original: &str,
 ) -> Result<String, LatError> {
     match chars.next() {
+        Some('a') => Ok("\x07".into()),
+        Some('b') => Ok("\x08".into()),
+        Some('f') => Ok("\x0C".into()),
         Some('n') => Ok("\n".into()),
         Some('r') => Ok("\r".into()),
         Some('t') => Ok("\t".into()),
-        Some('f') => Ok("\x0C".into()),
+        Some('v') => Ok("\x0B".into()),
         Some('\\') => Ok("\\".into()),
         Some('{') => Ok("{".into()),
         Some('R') => {

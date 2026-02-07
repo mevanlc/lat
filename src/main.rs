@@ -52,7 +52,7 @@ SEPARATOR TEMPLATES:
     {TEXT*N}  Repeat TEXT N times
     {TEXT*}   Repeat TEXT to fill remaining terminal width
 
-  Escapes: \\n \\r \\t \\f \\\\ \\{ \\uNNNN \\R (platform newline)
+  Escapes: \\a \\b \\f \\n \\r \\t \\v \\\\ \\{ \\uNNNN \\R (platform newline)
   Inside placeholders: \\} for literal }, \\\\ for literal \\
 
   Standard input is shown as <stdin> in separators."
@@ -62,47 +62,17 @@ struct Args {
     #[arg(value_name = "FILE", default_value = "-")]
     files: Vec<PathBuf>,
 
-    /// Equivalent to -vET
-    #[arg(short = 'A', long = "show-all")]
-    show_all: bool,
-
-    /// Number non-empty output lines (overrides -n)
-    #[arg(short = 'b', long = "number-nonblank")]
-    number_nonblank: bool,
-
-    /// Equivalent to -vE
-    #[arg(short = 'e')]
-    show_nonprinting_ends: bool,
-
-    /// Display $ at end of each line
-    #[arg(short = 'E', long = "show-ends")]
-    show_ends: bool,
-
-    /// Number all output lines
-    #[arg(short = 'n', long = "number")]
-    number: bool,
-
-    /// Suppress repeated empty output lines
-    #[arg(short = 's', long = "squeeze-blank")]
-    squeeze_blank: bool,
-
-    /// Equivalent to -vT
-    #[arg(short = 't')]
-    show_nonprinting_tabs: bool,
-
-    /// Display TAB characters as ^I
-    #[arg(short = 'T', long = "show-tabs")]
-    show_tabs: bool,
-
-    /// Use ^ and M- notation, except for LF and TAB
-    #[arg(short = 'v', long = "show-nonprinting")]
-    show_nonprinting: bool,
-
-    /// (ignored)
-    #[arg(short = 'u', hide = true)]
-    _ignored_u: bool,
-
     // --- lat-specific ---
+    /// Disable implicit -RFDn (act as plain cat)
+    #[arg(
+        short = 'C', long = "cat",
+        long_help = "By default, lat implicitly enables -R (per-file @RANGE syntax), \
+            -F (filename separators), -D (directory listing), and -n (line numbering). \
+            Use -C to disable these defaults; each can still be re-enabled explicitly \
+            (e.g. -C -n for plain cat with line numbers)."
+    )]
+    cat_mode: bool,
+
     /// Filter output to line range
     #[arg(
         short = 'r', long = "line-range", value_name = "RANGE",
@@ -122,15 +92,6 @@ struct Args {
     )]
     at_range: bool,
 
-    /// Equivalent to `-RNDn`
-    #[arg(
-        short = 'l', long = "lat",
-        conflicts_with = "line_ranges",
-        long_help = "Shorthand for -RNDn: enable per-file @RANGE syntax, \
-            number all lines, show filename separators, and enable directory listing."
-    )]
-    lat_mode: bool,
-
     /// Enable directory listing
     #[arg(
         short = 'D', long = "dir",
@@ -138,18 +99,18 @@ struct Args {
             an error when passed the path to a directory. Lat will display the \
             directory in a manner similar to how it displays files, with the \
             \"content\" being roughly equivalent to default `ls -1F <dir>`. \
-            With -R: any @RANGE suffix is silently ignored. -l implies -D."
+            With -R: any @RANGE suffix is silently ignored. On by default (see -C)."
     )]
     dir_mode: bool,
 
     /// Show filename separator before each file
-    #[arg(short = 'N', long = "show-filename")]
+    #[arg(short = 'F', long = "show-filename")]
     show_filename: bool,
 
-    /// Separator template (implies -N)
+    /// Separator template (implies -F, see --help)
     #[arg(
         short = 'S', long = "separator", value_name = "TEMPLATE",
-        long_help = "Set separator template (implies -N). See SEPARATOR TEMPLATES."
+        long_help = "Set separator template (implies -F). See SEPARATOR TEMPLATES."
     )]
     separator: Option<String>,
 
@@ -160,6 +121,47 @@ struct Args {
     /// Replace OS path separator in placeholders
     #[arg(long = "path-separator", value_name = "STRING")]
     path_separator: Option<String>,
+
+    // --- cat-compatible ---
+    /// Number all output lines
+    #[arg(short = 'n', long = "number")]
+    number: bool,
+
+    /// Number non-empty output lines (overrides -n)
+    #[arg(short = 'b', long = "number-nonblank")]
+    number_nonblank: bool,
+
+    /// Suppress repeated empty output lines
+    #[arg(short = 's', long = "squeeze-blank")]
+    squeeze_blank: bool,
+
+    /// Equivalent to -vET
+    #[arg(short = 'A', long = "show-all")]
+    show_all: bool,
+
+    /// Display $ at end of each line
+    #[arg(short = 'E', long = "show-ends")]
+    show_ends: bool,
+
+    /// Display TAB characters as ^I
+    #[arg(short = 'T', long = "show-tabs")]
+    show_tabs: bool,
+
+    /// Use ^ and M- notation, except for LF and TAB
+    #[arg(short = 'v', long = "show-nonprinting")]
+    show_nonprinting: bool,
+
+    /// Equivalent to -vE
+    #[arg(short = 'e')]
+    show_nonprinting_ends: bool,
+
+    /// Equivalent to -vT
+    #[arg(short = 't')]
+    show_nonprinting_tabs: bool,
+
+    /// (ignored)
+    #[arg(short = 'u', hide = true)]
+    _ignored_u: bool,
 }
 
 /// Parse a file argument with optional @RANGE suffix (used with -R).
@@ -205,7 +207,10 @@ fn main() {
     let args = Args::parse();
 
     // Build files with per-file ranges
-    let files_with_ranges: Vec<(PathBuf, Option<RangeSet>)> = if args.at_range || args.lat_mode {
+    let implicit_lat = !args.cat_mode;
+    let at_range_active = args.at_range || (implicit_lat && args.line_ranges.is_empty());
+
+    let files_with_ranges: Vec<(PathBuf, Option<RangeSet>)> = if at_range_active {
         // -R mode: parse FILE@RANGE syntax
         let mut results = Vec::new();
         for arg in &args.files {
@@ -246,7 +251,7 @@ fn main() {
     };
 
     // Parse separator template
-    let show_filename = args.show_filename || args.lat_mode || args.separator.is_some();
+    let show_filename = args.show_filename || implicit_lat || args.separator.is_some();
     let separator_template = if show_filename {
         let tmpl_str = args
             .separator
@@ -271,13 +276,13 @@ fn main() {
 
     let number = if args.number_nonblank {
         NumberingMode::NonEmpty
-    } else if args.number || args.lat_mode {
+    } else if args.number || implicit_lat {
         NumberingMode::All
     } else {
         NumberingMode::None
     };
 
-    let list_dirs = args.dir_mode || args.lat_mode;
+    let list_dirs = args.dir_mode || implicit_lat;
 
     let options = OutputOptions {
         number,
