@@ -126,6 +126,34 @@ impl RangeSet {
         }
         Some(count)
     }
+
+    /// Compute the effective (begin, end) for the portion of this RangeSet that intersects
+    /// a file with `total` lines (1-based, inclusive). Returns (None, None) if empty.
+    pub fn effective_begin_end(&self, total: usize) -> (Option<usize>, Option<usize>) {
+        if total == 0 || self.ranges.is_empty() {
+            return (None, None);
+        }
+
+        let mut begin: Option<usize> = None;
+        let mut end: Option<usize> = None;
+
+        // ranges are sorted+merged by start/end in RangeSet::new()
+        for r in &self.ranges {
+            if r.start > total {
+                break;
+            }
+            let r_end = if r.end == usize::MAX { total } else { r.end.min(total) };
+            if r_end < r.start {
+                continue;
+            }
+            if begin.is_none() {
+                begin = Some(r.start);
+            }
+            end = Some(r_end);
+        }
+
+        (begin, end)
+    }
 }
 
 #[cfg(test)]
@@ -198,5 +226,29 @@ mod tests {
         ]);
         assert_eq!(rs.ranges.len(), 1);
         assert!(rs.contains(6));
+    }
+
+    #[test]
+    fn effective_begin_end_ignores_ranges_past_eof() {
+        let rs = RangeSet::new(vec![
+            LineRange::parse("10:10").unwrap(),
+            LineRange::parse("200:300").unwrap(),
+        ]);
+        assert_eq!(rs.line_count(Some(20)), Some(1));
+        assert_eq!(rs.effective_begin_end(20), (Some(10), Some(10)));
+    }
+
+    #[test]
+    fn effective_begin_end_empty_when_all_ranges_past_eof() {
+        let rs = RangeSet::new(vec![LineRange::parse("200:300").unwrap()]);
+        assert_eq!(rs.line_count(Some(100)), Some(0));
+        assert_eq!(rs.effective_begin_end(100), (None, None));
+    }
+
+    #[test]
+    fn effective_begin_end_open_ended_clamps_to_total() {
+        let rs = RangeSet::new(vec![LineRange::parse("5:").unwrap()]);
+        assert_eq!(rs.line_count(Some(10)), Some(6));
+        assert_eq!(rs.effective_begin_end(10), (Some(5), Some(10)));
     }
 }

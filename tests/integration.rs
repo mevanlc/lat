@@ -4,6 +4,15 @@ use std::io::Write;
 use tempfile::NamedTempFile;
 
 fn lat() -> Command {
+    // Most tests are validating cat-compatible behavior. `lat` defaults to "lat mode"
+    // (separators, -R parsing, directory listing, numbering), so opt into plain-cat
+    // behavior for the default test helper.
+    let mut cmd = Command::cargo_bin("lat").unwrap();
+    cmd.arg("-C");
+    cmd
+}
+
+fn lat_default() -> Command {
     Command::cargo_bin("lat").unwrap()
 }
 
@@ -898,7 +907,7 @@ fn show_filename_default_separator() {
     let f = temp_file("hi\n");
     let path_str = f.path().to_str().unwrap();
     lat()
-        .arg("-N")
+        .arg("-F")
         .arg(f.path())
         .assert()
         .success()
@@ -915,7 +924,7 @@ fn show_filename_multiple_files() {
     let p1 = f1.path().to_str().unwrap().to_string();
     let p2 = f2.path().to_str().unwrap().to_string();
     lat()
-        .arg("-N")
+        .arg("-F")
         .arg(f1.path())
         .arg(f2.path())
         .assert()
@@ -1453,26 +1462,25 @@ fn at_range_with_separator() {
 }
 
 // ===========================================================================
-// -l, --lat (shorthand for -RnN)
+// Implicit "lat mode" defaults (when not using -C)
 // ===========================================================================
 
 #[test]
-fn lat_mode_implies_r_n_n() {
+fn implicit_lat_mode_implies_r_f_d_n() {
     let f = temp_file("a\nb\nc\nd\n");
     let path = f.path().to_str().unwrap();
     let basename = f.path().file_name().unwrap().to_str().unwrap();
-    let out = lat()
-        .arg("-l")
+    let out = lat_default()
         .arg(format!("{path}@2:3"))
         .output()
         .unwrap();
     let stdout = String::from_utf8(out.stdout).unwrap();
-    // -n: line numbers present
+    // implicit -n: line numbers present
     assert!(stdout.contains("     2\tb\n"), "expected numbered lines");
     assert!(stdout.contains("     3\tc\n"), "expected numbered lines");
-    // -N: separator with filename present
+    // implicit -F: separator with filename present
     assert!(stdout.contains(basename), "expected filename separator");
-    // -R: only lines 2-3, not line 1 or 4
+    // implicit -R parsing: only lines 2-3, not line 1 or 4
     assert!(!stdout.contains("\ta\n"), "line 1 should be filtered out");
     assert!(!stdout.contains("\td\n"), "line 4 should be filtered out");
 }
@@ -1556,11 +1564,10 @@ fn dir_without_d_flag_errors() {
 }
 
 #[test]
-fn lat_mode_implies_dir() {
+fn implicit_lat_mode_implies_dir() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("hello.txt"), "").unwrap();
-    lat()
-        .arg("-l")
+    lat_default()
         .arg(dir.path())
         .assert()
         .success()

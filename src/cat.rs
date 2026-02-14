@@ -582,20 +582,23 @@ pub fn cat_files(
                         None
                     };
                     let (rb, re, rc) = if let Some(rs) = ranges {
-                        let begin = rs.first_start();
-                        let raw_end = rs.last_end();
-                        let end = if raw_end == usize::MAX {
-                            total_lines
-                        } else {
-                            Some(match total_lines {
-                                Some(t) => raw_end.min(t),
-                                None => raw_end,
-                            })
-                        };
                         let count = rs.line_count(total_lines);
-                        (Some(begin), end, count)
+                        let (begin, end) = match total_lines {
+                            Some(t) => rs.effective_begin_end(t),
+                            None => {
+                                let raw_begin = rs.first_start();
+                                let raw_end = rs.last_end();
+                                let end = if raw_end == usize::MAX { None } else { Some(raw_end) };
+                                (Some(raw_begin), end)
+                            }
+                        };
+                        (begin, end, count)
                     } else {
-                        (Some(1), total_lines, total_lines)
+                        match total_lines {
+                            Some(0) => (None, None, Some(0)),
+                            Some(t) => (Some(1), Some(t), Some(t)),
+                            None => (None, None, None),
+                        }
                     };
                     Some(LineInfo {
                         range_begin: rb,
