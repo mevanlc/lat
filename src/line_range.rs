@@ -98,6 +98,34 @@ impl RangeSet {
     pub fn is_empty(&self) -> bool {
         self.ranges.is_empty()
     }
+
+    pub fn first_start(&self) -> usize {
+        self.ranges.first().map_or(1, |r| r.start)
+    }
+
+    pub fn last_end(&self) -> usize {
+        self.ranges.last().map_or(usize::MAX, |r| r.end)
+    }
+
+    /// Count total lines covered by all ranges, capping at `total` if provided.
+    /// Returns None if an open-ended range exists and `total` is None.
+    pub fn line_count(&self, total: Option<usize>) -> Option<usize> {
+        let mut count = 0usize;
+        for r in &self.ranges {
+            let end = if r.end == usize::MAX {
+                total?
+            } else {
+                match total {
+                    Some(t) => r.end.min(t),
+                    None => r.end,
+                }
+            };
+            if end >= r.start {
+                count += end - r.start + 1;
+            }
+        }
+        Some(count)
+    }
 }
 
 #[cfg(test)]

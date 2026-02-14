@@ -40,8 +40,8 @@ PER-FILE RANGES (-R):
   times with different ranges. Use -@RANGE to filter stdin (e.g. -@1:10).
 
 SEPARATOR TEMPLATES:
-  The default template is: \\R{─*}\\R{}\\R{─*}\\R
-  (blank line, full-width rule, filename, rule, blank line)
+  The default template is: \\R{─*}\\R{} ({#C}/{#T})\\R{─*}\\R
+  (blank line, full-width rule, filename with line counts, rule, blank line)
 
   Path placeholders:
     {}    Full path          {/}   Basename
@@ -51,6 +51,12 @@ SEPARATOR TEMPLATES:
   Repeat placeholders:
     {TEXT*N}  Repeat TEXT N times
     {TEXT*}   Repeat TEXT to fill remaining terminal width
+
+  Line number placeholders:
+    {#B}  Range begin line
+    {#E}  Range end line
+    {#C}  Count of lines in range
+    {#T}  Total number of lines in file
 
   Escapes: \\a \\b \\f \\n \\r \\t \\v \\\\ \\{ \\uNNNN \\R (platform newline)
   Inside placeholders: \\} for literal }, \\\\ for literal \\

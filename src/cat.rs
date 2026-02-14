@@ -520,6 +520,32 @@ fn write_nonprint_to_end(
     Ok(count)
 }
 
+/// Count the number of lines in a file (like wc -l but counts the final
+/// partial line too). Uses memchr for speed.
+fn count_lines(path: &Path) -> io::Result<usize> {
+    let mut file = File::open(path)?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut count = 0usize;
+    let mut last_byte = 0u8;
+    let mut saw_any = false;
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                saw_any = true;
+                count += memchr::memchr_iter(b'\n', &buf[..n]).count();
+                last_byte = buf[n - 1];
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    if saw_any && last_byte != b'\n' {
+        count += 1;
+    }
+    Ok(count)
+}
+
 /// Run cat on all files, writing to stdout. Returns error strings.
 pub fn cat_files(
     files: &[(std::path::PathBuf, Option<RangeSet>)],
@@ -533,21 +559,66 @@ pub fn cat_files(
     let mut writer = BufWriter::with_capacity(32 * 1024, stdout.lock());
     let mut state = OutputState::new();
     let mut errors = Vec::new();
+    let needs_lines = separator.is_some_and(|t| t.has_line_placeholders());
 
     for (path, ranges) in files {
-        // Render separator before file content
+        let is_stdin = path == Path::new("-");
+
+        // Render separator before file content (skip for non-existent files)
         if let Some(tmpl) = separator {
-            let display_path = if path == Path::new("-") {
-                Path::new("<stdin>")
-            } else {
-                path.as_path()
-            };
-            // Add "/" suffix for directories in separator display
-            let suffix = if path.is_dir() { Some("/") } else { None };
-            let rendered = tmpl.render(display_path, absolute_paths, path_separator, terminal_width, suffix);
-            if let Err(e) = writer.write_all(rendered.as_bytes()) {
-                errors.push(format!("{e}"));
-                continue;
+            if is_stdin || path.exists() {
+                let display_path = if is_stdin {
+                    Path::new("<stdin>")
+                } else {
+                    path.as_path()
+                };
+                let suffix = if path.is_dir() { Some("/") } else { None };
+
+                let line_info = if needs_lines {
+                    use crate::template::LineInfo;
+                    let total_lines = if !is_stdin && !path.is_dir() {
+                        count_lines(path).ok()
+                    } else {
+                        None
+                    };
+                    let (rb, re, rc) = if let Some(rs) = ranges {
+                        let begin = rs.first_start();
+                        let raw_end = rs.last_end();
+                        let end = if raw_end == usize::MAX {
+                            total_lines
+                        } else {
+                            Some(match total_lines {
+                                Some(t) => raw_end.min(t),
+                                None => raw_end,
+                            })
+                        };
+                        let count = rs.line_count(total_lines);
+                        (Some(begin), end, count)
+                    } else {
+                        (Some(1), total_lines, total_lines)
+                    };
+                    Some(LineInfo {
+                        range_begin: rb,
+                        range_end: re,
+                        range_count: rc,
+                        total_lines,
+                    })
+                } else {
+                    None
+                };
+
+                let rendered = tmpl.render(
+                    display_path,
+                    absolute_paths,
+                    path_separator,
+                    terminal_width,
+                    suffix,
+                    line_info.as_ref(),
+                );
+                if let Err(e) = writer.write_all(rendered.as_bytes()) {
+                    errors.push(format!("{e}"));
+                    continue;
+                }
             }
         }
 

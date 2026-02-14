@@ -12,6 +12,18 @@ pub enum TemplatePart {
     PathBasenameNoExt,
     RepeatFixed(String, usize),
     RepeatFill(String),
+    LineBegin,
+    LineEnd,
+    LineCount,
+    LineTotal,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LineInfo {
+    pub range_begin: Option<usize>,
+    pub range_end: Option<usize>,
+    pub range_count: Option<usize>,
+    pub total_lines: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +60,18 @@ impl Template {
         Ok(Template { parts })
     }
 
+    pub fn has_line_placeholders(&self) -> bool {
+        self.parts.iter().any(|p| {
+            matches!(
+                p,
+                TemplatePart::LineBegin
+                    | TemplatePart::LineEnd
+                    | TemplatePart::LineCount
+                    | TemplatePart::LineTotal
+            )
+        })
+    }
+
     pub fn render(
         &self,
         file_path: &Path,
@@ -55,6 +79,7 @@ impl Template {
         path_separator: Option<&str>,
         terminal_width: Option<usize>,
         suffix: Option<&str>,
+        line_info: Option<&LineInfo>,
     ) -> String {
         let path = if absolute {
             std::fs::canonicalize(file_path)
@@ -117,6 +142,34 @@ impl Template {
                 }
                 TemplatePart::RepeatFill(s) => {
                     segments.push(Segment::Fill(s.clone()));
+                }
+                TemplatePart::LineBegin => {
+                    if let Some(info) = line_info {
+                        if let Some(n) = info.range_begin {
+                            push_text(&mut segments, &n.to_string());
+                        }
+                    }
+                }
+                TemplatePart::LineEnd => {
+                    if let Some(info) = line_info {
+                        if let Some(n) = info.range_end {
+                            push_text(&mut segments, &n.to_string());
+                        }
+                    }
+                }
+                TemplatePart::LineCount => {
+                    if let Some(info) = line_info {
+                        if let Some(n) = info.range_count {
+                            push_text(&mut segments, &n.to_string());
+                        }
+                    }
+                }
+                TemplatePart::LineTotal => {
+                    if let Some(info) = line_info {
+                        if let Some(n) = info.total_lines {
+                            push_text(&mut segments, &n.to_string());
+                        }
+                    }
                 }
             }
         }
@@ -315,6 +368,10 @@ fn parse_placeholder(
         "//" => Ok(TemplatePart::PathParent),
         "." => Ok(TemplatePart::PathNoExt),
         "/." => Ok(TemplatePart::PathBasenameNoExt),
+        "#B" => Ok(TemplatePart::LineBegin),
+        "#E" => Ok(TemplatePart::LineEnd),
+        "#C" => Ok(TemplatePart::LineCount),
+        "#T" => Ok(TemplatePart::LineTotal),
         s => {
             // Check for repeat pattern: str*N or str*
             if let Some(star_pos) = s.rfind('*') {
@@ -346,7 +403,7 @@ fn parse_placeholder(
     }
 }
 
-pub const DEFAULT_SEPARATOR: &str = "\\R{─*}\\R{}\\R{─*}\\R";
+pub const DEFAULT_SEPARATOR: &str = "\\R{─*}\\R{} ({#C}/{#T})\\R{─*}\\R";
 
 #[cfg(test)]
 mod tests {
@@ -414,49 +471,49 @@ mod tests {
     #[test]
     fn render_simple_path() {
         let t = Template::parse("file: {}").unwrap();
-        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None);
+        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None, None);
         assert_eq!(result, "file: foo/bar.txt");
     }
 
     #[test]
     fn render_basename() {
         let t = Template::parse("{/}").unwrap();
-        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None);
+        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None, None);
         assert_eq!(result, "bar.txt");
     }
 
     #[test]
     fn render_parent() {
         let t = Template::parse("{//}").unwrap();
-        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None);
+        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None, None);
         assert_eq!(result, "foo");
     }
 
     #[test]
     fn render_no_ext() {
         let t = Template::parse("{.}").unwrap();
-        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None);
+        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None, None);
         assert_eq!(result, "foo/bar");
     }
 
     #[test]
     fn render_basename_no_ext() {
         let t = Template::parse("{/.}").unwrap();
-        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None);
+        let result = t.render(Path::new("foo/bar.txt"), false, None, None, None, None);
         assert_eq!(result, "bar");
     }
 
     #[test]
     fn render_repeat_fixed() {
         let t = Template::parse("{─*5}").unwrap();
-        let result = t.render(Path::new("x"), false, None, None, None);
+        let result = t.render(Path::new("x"), false, None, None, None, None);
         assert_eq!(result, "─────");
     }
 
     #[test]
     fn render_fill_with_width() {
         let t = Template::parse("ab{=*}cd").unwrap();
-        let result = t.render(Path::new("x"), false, None, Some(10), None);
+        let result = t.render(Path::new("x"), false, None, Some(10), None, None);
         // "ab" (2) + "cd" (2) = 4 fixed. 10-4=6 fill chars of "="
         assert_eq!(result, "ab======cd");
     }
@@ -464,7 +521,7 @@ mod tests {
     #[test]
     fn render_two_fills_on_one_line() {
         let t = Template::parse("{=*}XX{=*}").unwrap();
-        let result = t.render(Path::new("x"), false, None, Some(10), None);
+        let result = t.render(Path::new("x"), false, None, Some(10), None, None);
         // "XX" = 2 fixed. 10-2=8, split between 2 fills = 4 each
         assert_eq!(result, "====XX====");
     }
@@ -472,7 +529,7 @@ mod tests {
     #[test]
     fn render_fill_multiline() {
         let t = Template::parse("{=*}\\n{}\\n{=*}").unwrap();
-        let result = t.render(Path::new("hi"), false, None, Some(10), None);
+        let result = t.render(Path::new("hi"), false, None, Some(10), None, None);
         // Line 1: all fill, 10 chars. Line 2: "hi" no fill. Line 3: all fill, 10 chars.
         assert_eq!(result, "==========\nhi\n==========");
     }
@@ -480,11 +537,17 @@ mod tests {
     #[test]
     fn render_default_delimiter() {
         let t = Template::parse(DEFAULT_SEPARATOR).unwrap();
-        let result = t.render(Path::new("foo.txt"), false, None, Some(20), None);
+        let info = LineInfo {
+            range_begin: Some(1),
+            range_end: Some(42),
+            range_count: Some(42),
+            total_lines: Some(42),
+        };
+        let result = t.render(Path::new("foo.txt"), false, None, Some(20), None, Some(&info));
         let lines: Vec<&str> = result.split('\n').collect();
         assert_eq!(lines.len(), 5);
         assert_eq!(lines[0], ""); // leading \R
-        assert_eq!(lines[2], "foo.txt");
+        assert_eq!(lines[2], "foo.txt (42/42)");
         assert_eq!(lines[4], ""); // trailing \R
     }
 
@@ -493,7 +556,7 @@ mod tests {
         // Width 11, fixed "ab" (2) + "cd" (2) = 4, remaining 7 for fill "==" (width 2)
         // 7 / 2 = 3 reps (6 chars), remainder truncated
         let t = Template::parse("ab{==*}cd").unwrap();
-        let result = t.render(Path::new("x"), false, None, Some(11), None);
+        let result = t.render(Path::new("x"), false, None, Some(11), None, None);
         assert_eq!(result, "ab======cd");
     }
 
@@ -502,7 +565,7 @@ mod tests {
         // Null bytes in literals shouldn't cause issues (no sentinel collision).
         // The old sentinel-based approach would break on this input.
         let t = Template::parse("\\u0000{=*}\\u0000").unwrap();
-        let result = t.render(Path::new("x"), false, None, Some(10), None);
+        let result = t.render(Path::new("x"), false, None, Some(10), None, None);
         // Null bytes have display width 1 per unicode-width, so 2 fixed + 8 fill
         assert_eq!(result, "\x00========\x00");
     }
@@ -510,7 +573,57 @@ mod tests {
     #[test]
     fn render_path_separator() {
         let t = Template::parse("{}").unwrap();
-        let result = t.render(Path::new("a/b/c.txt"), false, Some("::"), None, None);
+        let result = t.render(Path::new("a/b/c.txt"), false, Some("::"), None, None, None);
         assert_eq!(result, "a::b::c.txt");
+    }
+
+    #[test]
+    fn parse_line_placeholders() {
+        let t = Template::parse("{#B}-{#E} ({#C}/{#T})").unwrap();
+        assert_eq!(
+            t.parts,
+            vec![
+                TemplatePart::LineBegin,
+                TemplatePart::Literal("-".into()),
+                TemplatePart::LineEnd,
+                TemplatePart::Literal(" (".into()),
+                TemplatePart::LineCount,
+                TemplatePart::Literal("/".into()),
+                TemplatePart::LineTotal,
+                TemplatePart::Literal(")".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn render_line_placeholders() {
+        let t = Template::parse("{}: {#B}-{#E} ({#C}/{#T})").unwrap();
+        let info = LineInfo {
+            range_begin: Some(5),
+            range_end: Some(10),
+            range_count: Some(6),
+            total_lines: Some(100),
+        };
+        let result = t.render(Path::new("foo.txt"), false, None, None, None, Some(&info));
+        assert_eq!(result, "foo.txt: 5-10 (6/100)");
+    }
+
+    #[test]
+    fn render_line_placeholders_no_info() {
+        let t = Template::parse("{#T} lines").unwrap();
+        let result = t.render(Path::new("foo.txt"), false, None, None, None, None);
+        assert_eq!(result, " lines");
+    }
+
+    #[test]
+    fn has_line_placeholders_true() {
+        let t = Template::parse("{#T}").unwrap();
+        assert!(t.has_line_placeholders());
+    }
+
+    #[test]
+    fn has_line_placeholders_false() {
+        let t = Template::parse("{} {─*}").unwrap();
+        assert!(!t.has_line_placeholders());
     }
 }
