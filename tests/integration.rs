@@ -1605,3 +1605,60 @@ fn multiple_errors_continue() {
         .stderr(predicate::str::contains("Is a directory"))
         .stdout("ok\n");
 }
+
+// ===========================================================================
+// Help behavior
+// ===========================================================================
+
+#[test]
+fn long_help_is_always_full_help() {
+    lat_default()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("LINE RANGES:"))
+        .stdout(predicate::str::contains("PER-FILE RANGES (-R):"));
+}
+
+#[test]
+fn short_help_is_summary_only() {
+    lat_default()
+        .arg("-h")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Usage:"))
+        .stdout(predicate::str::contains("Options:"))
+        .stdout(predicate::str::contains("-h, --help"))
+        .stdout(predicate::str::contains("LINE RANGES:").not());
+}
+
+#[test]
+fn short_help_plus_other_flags_shows_details_for_those_flags() {
+    lat_default()
+        .args(["-h", "-R"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Options:"))
+        .stdout(predicate::str::contains("-R, --at-range:"))
+        .stdout(predicate::str::contains("Enable FILE@RANGE syntax"));
+}
+
+#[test]
+fn short_help_plus_value_flags_consumes_values() {
+    lat_default()
+        .args(["-h", "-S", "{/}"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("-S, --separator:"))
+        .stdout(predicate::str::contains("Set separator template"));
+}
+
+#[test]
+fn short_help_plus_long_help_prefers_full_help() {
+    lat_default()
+        .args(["-h", "--help", "-R"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("LINE RANGES:"))
+        .stdout(predicate::str::contains("PER-FILE RANGES (-R):"));
+}

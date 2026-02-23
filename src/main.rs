@@ -4,8 +4,9 @@ mod line_range;
 mod template;
 
 use cat::{NumberingMode, OutputOptions};
-use clap::{ArgAction, Parser};
+use clap::{ArgAction, CommandFactory, Parser};
 use line_range::{LineRange, RangeSet};
+use std::ffi::OsString;
 use std::path::PathBuf;
 use template::Template;
 
@@ -110,7 +111,11 @@ struct Args {
     dir_mode: bool,
 
     /// Show filename separator before each file
-    #[arg(short = 'F', long = "show-filename")]
+    #[arg(
+        short = 'F', long = "show-filename",
+        long_help = "Show a filename separator before each file. Enabled by default \
+            in lat mode (see -C)."
+    )]
     show_filename: bool,
 
     /// Separator template (implies -F, see --help)
@@ -121,48 +126,87 @@ struct Args {
     separator: Option<String>,
 
     /// Use absolute paths in separator placeholders
-    #[arg(short = 'B', long = "absolute-paths")]
+    #[arg(
+        short = 'B', long = "absolute-paths",
+        long_help = "Use absolute paths when expanding separator path placeholders \
+            like {} and {/}. By default, placeholders use the original path \
+            string from the command line."
+    )]
     absolute_paths: bool,
 
     /// Replace OS path separator in placeholders
-    #[arg(long = "path-separator", value_name = "STRING")]
+    #[arg(
+        long = "path-separator", value_name = "STRING",
+        long_help = "Replace the OS path separator (e.g. \\ on Windows, / on Unix) \
+            with STRING when expanding separator path placeholders. This only affects \
+            placeholder output, not file lookup."
+    )]
     path_separator: Option<String>,
 
     // --- cat-compatible ---
     /// Number all output lines
-    #[arg(short = 'n', long = "number")]
+    #[arg(
+        short = 'n', long = "number",
+        long_help = "Number all output lines. Enabled by default in lat mode (see -C). \
+            With -r or -R ranges, displayed line numbers match original file positions \
+            (so may be non-contiguous)."
+    )]
     number: bool,
 
     /// Number non-empty output lines (overrides -n)
-    #[arg(short = 'b', long = "number-nonblank")]
+    #[arg(
+        short = 'b', long = "number-nonblank",
+        long_help = "Number non-empty output lines. Overrides -n."
+    )]
     number_nonblank: bool,
 
     /// Suppress repeated empty output lines
-    #[arg(short = 's', long = "squeeze-blank")]
+    #[arg(
+        short = 's', long = "squeeze-blank",
+        long_help = "Suppress repeated empty output lines (like cat -s)."
+    )]
     squeeze_blank: bool,
 
     /// Equivalent to -vET
-    #[arg(short = 'A', long = "show-all")]
+    #[arg(
+        short = 'A', long = "show-all",
+        long_help = "Show all non-printing characters and ends/tabs. Equivalent to -vET."
+    )]
     show_all: bool,
 
     /// Display $ at end of each line
-    #[arg(short = 'E', long = "show-ends")]
+    #[arg(
+        short = 'E', long = "show-ends",
+        long_help = "Display a $ at end of each line (like cat -E)."
+    )]
     show_ends: bool,
 
     /// Display TAB characters as ^I
-    #[arg(short = 'T', long = "show-tabs")]
+    #[arg(
+        short = 'T', long = "show-tabs",
+        long_help = "Display TAB characters as ^I (like cat -T)."
+    )]
     show_tabs: bool,
 
     /// Use ^ and M- notation, except for LF and TAB
-    #[arg(short = 'v', long = "show-nonprinting")]
+    #[arg(
+        short = 'v', long = "show-nonprinting",
+        long_help = "Use ^ and M- notation, except for LF and TAB (like cat -v)."
+    )]
     show_nonprinting: bool,
 
     /// Equivalent to -vE
-    #[arg(short = 'e')]
+    #[arg(
+        short = 'e',
+        long_help = "Equivalent to -vE."
+    )]
     show_nonprinting_ends: bool,
 
     /// Equivalent to -vT
-    #[arg(short = 't')]
+    #[arg(
+        short = 't',
+        long_help = "Equivalent to -vT."
+    )]
     show_nonprinting_tabs: bool,
 
     /// (ignored)
@@ -202,6 +246,192 @@ fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String>
     Ok((PathBuf::from(arg), None))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum SeenFlag {
+    Short(char),
+    Long(String),
+}
+
+fn push_unique(seen: &mut Vec<SeenFlag>, flag: SeenFlag) {
+    if !seen.contains(&flag) {
+        seen.push(flag);
+    }
+}
+
+fn short_takes_value(short: char) -> bool {
+    matches!(short, 'r' | 'S')
+}
+
+fn long_takes_value(long: &str) -> bool {
+    matches!(long, "line-range" | "separator" | "path-separator")
+}
+
+fn find_arg<'a>(cmd: &'a clap::Command, flag: &SeenFlag) -> Option<&'a clap::Arg> {
+    cmd.get_arguments().find(|arg| match flag {
+        SeenFlag::Short(s) => arg.get_short() == Some(*s),
+        SeenFlag::Long(l) => arg.get_long() == Some(l.as_str()),
+    })
+}
+
+fn indent_lines(s: &str, prefix: &str) -> String {
+    let mut out = String::new();
+    for (i, line) in s.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(prefix);
+        out.push_str(line);
+    }
+    out
+}
+
+/// Special help behavior:
+/// - `--help` always uses clap's full help (default behavior).
+/// - `-h` uses clap's summary help (default behavior).
+/// - `-h` plus any other flags prints the summary help plus detailed help for the other flags.
+fn maybe_print_help_plus_flag_details_then_exit() {
+    let argv: Vec<OsString> = std::env::args_os().collect();
+
+    let mut has_short_help = false;
+    let mut has_long_help = false;
+    let mut other_flags: Vec<SeenFlag> = Vec::new();
+
+    let mut i = 1usize;
+    while i < argv.len() {
+        let s = argv[i].to_string_lossy();
+        if s == "--" {
+            break;
+        }
+
+        if s == "--help" {
+            has_long_help = true;
+            i += 1;
+            continue;
+        }
+
+        if s == "-h" {
+            has_short_help = true;
+            i += 1;
+            continue;
+        }
+
+        if s == "-" || s.starts_with("-@") {
+            i += 1;
+            continue;
+        }
+
+        if let Some(long) = s.strip_prefix("--") {
+            if long.is_empty() {
+                i += 1;
+                continue;
+            }
+
+            let (name, has_equals) = match long.split_once('=') {
+                Some((n, _)) => (n, true),
+                None => (long, false),
+            };
+
+            if name == "help" {
+                has_long_help = true;
+                i += 1;
+                continue;
+            }
+
+            push_unique(&mut other_flags, SeenFlag::Long(name.to_string()));
+            if long_takes_value(name) && !has_equals && i + 1 < argv.len() {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+
+        if let Some(shorts) = s.strip_prefix('-') {
+            if shorts.is_empty() {
+                i += 1;
+                continue;
+            }
+
+            let mut consumed = 1usize;
+            let mut chars = shorts.chars().peekable();
+            while let Some(ch) = chars.next() {
+                if ch == 'h' {
+                    has_short_help = true;
+                } else {
+                    push_unique(&mut other_flags, SeenFlag::Short(ch));
+                }
+
+                if short_takes_value(ch) {
+                    if chars.peek().is_some() {
+                        // Attached value: e.g. -Sfoo, -r1:10. Don't interpret the rest as flags.
+                    } else if i + 1 < argv.len() {
+                        consumed = 2;
+                    }
+                    break;
+                }
+            }
+
+            i += consumed;
+            continue;
+        }
+
+        i += 1;
+    }
+
+    if has_long_help {
+        let _ = Args::command().print_long_help();
+        println!();
+        std::process::exit(0);
+    }
+
+    if !has_short_help || other_flags.is_empty() {
+        return;
+    }
+
+    let mut cmd = Args::command();
+    if cmd.print_help().is_ok() {
+        println!();
+    }
+
+    let cmd_lookup = Args::command();
+    for flag in other_flags {
+        if let Some(arg) = find_arg(&cmd_lookup, &flag) {
+            let mut names = Vec::new();
+            if let Some(s) = arg.get_short() {
+                names.push(format!("-{s}"));
+            }
+            if let Some(l) = arg.get_long() {
+                names.push(format!("--{l}"));
+            }
+            let header = if names.is_empty() {
+                "Argument".to_string()
+            } else {
+                names.join(", ")
+            };
+
+            let help = arg
+                .get_long_help()
+                .or_else(|| arg.get_help())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "(no detailed help available)".to_string());
+
+            println!();
+            println!("{header}:");
+            println!("{}", indent_lines(&help, "  "));
+        } else {
+            let header = match &flag {
+                SeenFlag::Short(c) => format!("-{c}"),
+                SeenFlag::Long(l) => format!("--{l}"),
+            };
+            println!();
+            println!("{header}:");
+            println!("  (unknown flag)");
+        }
+    }
+
+    std::process::exit(0);
+}
+
 fn main() {
     // Reset SIGPIPE to default (Rust ignores it). Without this,
     // piping to `head` etc. produces "Broken pipe" errors.
@@ -209,6 +439,8 @@ fn main() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
+
+    maybe_print_help_plus_flag_details_then_exit();
 
     let args = Args::parse();
 
