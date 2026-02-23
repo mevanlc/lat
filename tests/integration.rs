@@ -53,6 +53,44 @@ fn gnu_output_simple() {
     lat().arg(f.path()).assert().success().stdout(ALPHA);
 }
 
+#[test]
+fn crlf_range_numbering_per_file_range() {
+    let f = temp_file_bytes(b"a\r\nb\r\nc\r\nd\r\ne\r\n");
+    let spec = format!("{}@1:3", f.path().display());
+    lat()
+        .arg("-R")
+        .arg("-n")
+        .arg(spec)
+        .assert()
+        .success()
+        .stdout("     1\ta\r\n     2\tb\r\n     3\tc\r\n");
+}
+
+#[test]
+fn crlf_range_numbering_global_range() {
+    let f = temp_file_bytes(b"a\r\nb\r\nc\r\nd\r\ne\r\n");
+    lat()
+        .arg("-n")
+        .arg("-r")
+        .arg("1:3")
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("     1\ta\r\n     2\tb\r\n     3\tc\r\n");
+}
+
+#[test]
+fn crlf_squeeze_blank_treats_crlf_like_lf() {
+    // Two blank lines between a and b: CRLF CRLF. With -s, this becomes one blank line.
+    let f = temp_file_bytes(b"a\r\n\r\n\r\nb\r\n");
+    lat()
+        .arg("-s")
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("a\r\n\r\nb\r\n");
+}
+
 // -- test_no_options (file arg and stdin) --
 #[test]
 fn gnu_no_options_empty() {
@@ -622,7 +660,10 @@ fn gnu_file_not_found_and_file() {
         .arg(f.path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No such file"))
+        .stderr(
+            predicate::str::contains("No such file")
+                .or(predicate::str::contains("cannot find the file specified")),
+        )
         .stdout("content\n");
 }
 
@@ -980,7 +1021,10 @@ fn missing_file_error() {
         .arg("/nonexistent_file_abc123")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No such file"));
+        .stderr(
+            predicate::str::contains("No such file")
+                .or(predicate::str::contains("cannot find the file specified")),
+        );
 }
 
 #[test]
@@ -1445,7 +1489,10 @@ fn at_range_invalid_range_fallback() {
         .arg("/nonexistent@notarange")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No such file"));
+        .stderr(
+            predicate::str::contains("No such file")
+                .or(predicate::str::contains("cannot find the file specified")),
+        );
 }
 
 #[test]
@@ -1601,7 +1648,10 @@ fn multiple_errors_continue() {
         .arg(f.path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No such file"))
+        .stderr(
+            predicate::str::contains("No such file")
+                .or(predicate::str::contains("cannot find the file specified")),
+        )
         .stderr(predicate::str::contains("Is a directory"))
         .stdout("ok\n");
 }

@@ -544,7 +544,7 @@ mod tests {
             total_lines: Some(42),
         };
         let result = t.render(Path::new("foo.txt"), false, None, Some(20), None, Some(&info));
-        let lines: Vec<&str> = result.split('\n').collect();
+        let lines: Vec<&str> = result.split('\n').map(|s| s.trim_end_matches('\r')).collect();
         assert_eq!(lines.len(), 5);
         assert_eq!(lines[0], ""); // leading \R
         assert_eq!(lines[2], "foo.txt (42/42)");
@@ -573,7 +573,12 @@ mod tests {
     #[test]
     fn render_path_separator() {
         let t = Template::parse("{}").unwrap();
-        let result = t.render(Path::new("a/b/c.txt"), false, Some("::"), None, None, None);
+        let path = if cfg!(windows) {
+            Path::new(r"a\b\c.txt")
+        } else {
+            Path::new("a/b/c.txt")
+        };
+        let result = t.render(path, false, Some("::"), None, None, None);
         assert_eq!(result, "a::b::c.txt");
     }
 

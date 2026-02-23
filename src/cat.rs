@@ -328,19 +328,36 @@ fn write_lines(
                 continue;
             }
 
+            // If a \r byte is present at the cursor, treat it as a pending CR for CRLF.
+            // This prevents the "start-of-line" logic from counting/numbering it as content.
+            if buf[pos] == b'\r' {
+                state.skipped_carriage_return = true;
+                pos += 1;
+                continue;
+            }
+
             // Handle newline
             if buf[pos] == b'\n' {
-                state.file_line += 1;
+                // Newline should only advance the file line number when it's a blank line
+                // (we haven't started a content line yet), or when we're at the beginning
+                // of a new file and the previous file ended without a trailing newline
+                // (so `at_line_start` is false but `file_line` is still 0).
+                let blank_line = state.at_line_start || state.file_line == 0;
+                if blank_line {
+                    state.file_line += 1;
+                }
 
                 if let Some(rs) = ranges {
-                    if !rs.contains(state.file_line) {
+                    let current_line = state.file_line;
+                    if !rs.contains(current_line) {
+                        state.skipped_carriage_return = false;
                         pos += 1;
                         state.at_line_start = true;
                         continue;
                     }
                     // For -n with ranges: set line_number to match file position
-                    if options.number != NumberingMode::None && state.at_line_start {
-                        state.line_number.set(state.file_line);
+                    if options.number != NumberingMode::None && blank_line {
+                        state.line_number.set(current_line);
                     }
                 }
 
@@ -393,6 +410,10 @@ fn write_lines(
                 }
             }
 
+            // We've started (or continued) a content line, so we are no longer at its start.
+            // This matters for CRLF, where the '\n' byte is processed separately.
+            state.at_line_start = false;
+
             // Print to end of line or end of buffer
             let offset = write_end(writer, &buf[pos..], options)?;
 
@@ -429,6 +450,13 @@ fn write_new_line(
     options: &OutputOptions,
     state: &mut OutputState,
 ) -> io::Result<()> {
+    let blank_line = state.at_line_start;
+
+    if blank_line && options.squeeze_blank && state.one_blank_kept {
+        state.skipped_carriage_return = false;
+        return Ok(());
+    }
+
     if state.skipped_carriage_return {
         if options.show_ends {
             writer.write_all(b"^M")?;
@@ -436,17 +464,15 @@ fn write_new_line(
             writer.write_all(b"\r")?;
         }
         state.skipped_carriage_return = false;
-        writer.write_all(options.end_of_line().as_bytes())?;
-        return Ok(());
     }
-    if !state.at_line_start || !options.squeeze_blank || !state.one_blank_kept {
-        state.one_blank_kept = true;
-        if state.at_line_start && options.number == NumberingMode::All {
-            state.line_number.write(writer)?;
-            state.line_number.increment();
-        }
-        writer.write_all(options.end_of_line().as_bytes())?;
+
+    if blank_line && options.number == NumberingMode::All {
+        state.line_number.write(writer)?;
+        state.line_number.increment();
     }
+
+    writer.write_all(options.end_of_line().as_bytes())?;
+    state.one_blank_kept = blank_line;
     Ok(())
 }
 
