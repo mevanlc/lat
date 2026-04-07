@@ -1277,7 +1277,7 @@ fn template_fill_with_null_bytes() {
     let f = temp_file("hi\n");
     // \u0000 produces a null byte — this used to collide with the sentinel
     lat()
-        .args(["-S", "\\u0000{=*}\\n"])
+        .args(["-S", "\\u0000{*=}\\n"])
         .arg(f.path())
         .assert()
         .success()

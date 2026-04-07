@@ -181,7 +181,7 @@ The
 separator is rendered once before each file's content.
 The default separator is:
 .IP
-.BR "\eR{─*}\eR{}\eR{─*}\eR"
+.BR "\eR{*─}\eR{}\eR{*─}\eR"
 .PP
 This expands to a blank line, a full-width rule, the file name, another rule,
 and a trailing blank line.
@@ -205,13 +205,13 @@ Path without the final extension.
 .B {/.}
 Basename without the final extension.
 .TP
-.BI {TEXT* N }
+.BI { N *TEXT}
 Repeat
 .I TEXT
 .I N
 times.
 .TP
-.BI {TEXT*}
+.BI {*TEXT}
 Repeat
 .I TEXT
 to fill the remaining terminal width on the current line.

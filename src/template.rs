@@ -362,6 +362,8 @@ fn parse_placeholder(
         }
     }
 
+    // First-char dispatch: the first character of content determines the
+    // placeholder kind, with no ambiguity or backtracking.
     match content.as_str() {
         "" => Ok(TemplatePart::PathFull),
         "/" => Ok(TemplatePart::PathBasename),
@@ -372,38 +374,45 @@ fn parse_placeholder(
         "#E" => Ok(TemplatePart::LineEnd),
         "#C" => Ok(TemplatePart::LineCount),
         "#T" => Ok(TemplatePart::LineTotal),
-        s => {
-            // Check for repeat pattern: str*N or str*
-            if let Some(star_pos) = s.rfind('*') {
-                let str_part = &s[..star_pos];
-                let count_part = &s[star_pos + 1..];
-
-                if str_part.is_empty() {
-                    return Err(LatError::InvalidTemplate(
-                        "repeat placeholder has empty string".into(),
-                    ));
-                }
-
-                if count_part.is_empty() {
-                    Ok(TemplatePart::RepeatFill(str_part.to_string()))
-                } else {
-                    let count: usize = count_part.parse().map_err(|_| {
-                        LatError::InvalidTemplate(format!(
-                            "invalid repeat count '{count_part}'"
-                        ))
-                    })?;
-                    Ok(TemplatePart::RepeatFixed(str_part.to_string(), count))
-                }
-            } else {
-                Err(LatError::InvalidTemplate(format!(
-                    "unknown placeholder '{{{s}}}'"
-                )))
+        s if s.starts_with('*') => {
+            // Repeat-fill: {*TEXT}
+            let text = &s[1..];
+            if text.is_empty() {
+                return Err(LatError::InvalidTemplate(
+                    "repeat placeholder has empty text: {*}".into(),
+                ));
             }
+            Ok(TemplatePart::RepeatFill(text.to_string()))
         }
+        s if s.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) => {
+            // Repeat-fixed: {N*TEXT}
+            let star_pos = s.find('*').ok_or_else(|| {
+                LatError::InvalidTemplate(format!(
+                    "expected '*' after repeat count in '{{{s}}}'"
+                ))
+            })?;
+            let count_part = &s[..star_pos];
+            let text = &s[star_pos + 1..];
+
+            let count: usize = count_part.parse().map_err(|_| {
+                LatError::InvalidTemplate(format!(
+                    "invalid repeat count '{count_part}'"
+                ))
+            })?;
+            if text.is_empty() {
+                return Err(LatError::InvalidTemplate(format!(
+                    "repeat placeholder has empty text: {{{s}}}"
+                )));
+            }
+            Ok(TemplatePart::RepeatFixed(text.to_string(), count))
+        }
+        s => Err(LatError::InvalidTemplate(format!(
+            "unknown placeholder '{{{s}}}'"
+        ))),
     }
 }
 
-pub const DEFAULT_SEPARATOR: &str = "\\R{─*}\\R{} ({#C}/{#T})\\R{─*}\\R";
+pub const DEFAULT_SEPARATOR: &str = "\\R{*─}\\R{} ({#C}/{#T})\\R{*─}\\R";
 
 #[cfg(test)]
 mod tests {
@@ -436,13 +445,13 @@ mod tests {
 
     #[test]
     fn parse_repeat_fixed() {
-        let t = Template::parse("{─*3}").unwrap();
+        let t = Template::parse("{3*─}").unwrap();
         assert_eq!(t.parts, vec![TemplatePart::RepeatFixed("─".into(), 3)]);
     }
 
     #[test]
     fn parse_repeat_fill() {
-        let t = Template::parse("{─*}").unwrap();
+        let t = Template::parse("{*─}").unwrap();
         assert_eq!(t.parts, vec![TemplatePart::RepeatFill("─".into())]);
     }
 
@@ -463,8 +472,8 @@ mod tests {
 
     #[test]
     fn parse_escaped_brace_in_placeholder() {
-        // {\}*} means fill with }
-        let t = Template::parse("{\\}*}").unwrap();
+        // {*\}} means fill with }
+        let t = Template::parse("{*\\}}").unwrap();
         assert_eq!(t.parts, vec![TemplatePart::RepeatFill("}".into())]);
     }
 
@@ -505,14 +514,14 @@ mod tests {
 
     #[test]
     fn render_repeat_fixed() {
-        let t = Template::parse("{─*5}").unwrap();
+        let t = Template::parse("{5*─}").unwrap();
         let result = t.render(Path::new("x"), false, None, None, None, None);
         assert_eq!(result, "─────");
     }
 
     #[test]
     fn render_fill_with_width() {
-        let t = Template::parse("ab{=*}cd").unwrap();
+        let t = Template::parse("ab{*=}cd").unwrap();
         let result = t.render(Path::new("x"), false, None, Some(10), None, None);
         // "ab" (2) + "cd" (2) = 4 fixed. 10-4=6 fill chars of "="
         assert_eq!(result, "ab======cd");
@@ -520,7 +529,7 @@ mod tests {
 
     #[test]
     fn render_two_fills_on_one_line() {
-        let t = Template::parse("{=*}XX{=*}").unwrap();
+        let t = Template::parse("{*=}XX{*=}").unwrap();
         let result = t.render(Path::new("x"), false, None, Some(10), None, None);
         // "XX" = 2 fixed. 10-2=8, split between 2 fills = 4 each
         assert_eq!(result, "====XX====");
@@ -528,7 +537,7 @@ mod tests {
 
     #[test]
     fn render_fill_multiline() {
-        let t = Template::parse("{=*}\\n{}\\n{=*}").unwrap();
+        let t = Template::parse("{*=}\\n{}\\n{*=}").unwrap();
         let result = t.render(Path::new("hi"), false, None, Some(10), None, None);
         // Line 1: all fill, 10 chars. Line 2: "hi" no fill. Line 3: all fill, 10 chars.
         assert_eq!(result, "==========\nhi\n==========");
@@ -555,7 +564,7 @@ mod tests {
     fn render_fill_remainder_truncated() {
         // Width 11, fixed "ab" (2) + "cd" (2) = 4, remaining 7 for fill "==" (width 2)
         // 7 / 2 = 3 reps (6 chars), remainder truncated
-        let t = Template::parse("ab{==*}cd").unwrap();
+        let t = Template::parse("ab{*==}cd").unwrap();
         let result = t.render(Path::new("x"), false, None, Some(11), None, None);
         assert_eq!(result, "ab======cd");
     }
@@ -564,7 +573,7 @@ mod tests {
     fn render_fill_with_null_bytes_in_text() {
         // Null bytes in literals shouldn't cause issues (no sentinel collision).
         // The old sentinel-based approach would break on this input.
-        let t = Template::parse("\\u0000{=*}\\u0000").unwrap();
+        let t = Template::parse("\\u0000{*=}\\u0000").unwrap();
         let result = t.render(Path::new("x"), false, None, Some(10), None, None);
         // Null bytes have display width 1 per unicode-width, so 2 fixed + 8 fill
         assert_eq!(result, "\x00========\x00");
@@ -628,7 +637,7 @@ mod tests {
 
     #[test]
     fn has_line_placeholders_false() {
-        let t = Template::parse("{} {─*}").unwrap();
+        let t = Template::parse("{} {*─}").unwrap();
         assert!(!t.has_line_placeholders());
     }
 }
