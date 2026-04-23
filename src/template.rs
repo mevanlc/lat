@@ -82,8 +82,9 @@ impl Template {
         line_info: Option<&LineInfo>,
     ) -> String {
         let path = if absolute {
-            std::fs::canonicalize(file_path)
-                .unwrap_or_else(|_| std::path::absolute(file_path).unwrap_or(file_path.to_path_buf()))
+            std::fs::canonicalize(file_path).unwrap_or_else(|_| {
+                std::path::absolute(file_path).unwrap_or(file_path.to_path_buf())
+            })
         } else {
             file_path.to_path_buf()
         };
@@ -110,11 +111,17 @@ impl Template {
             match part {
                 TemplatePart::Literal(s) => push_text(&mut segments, s),
                 TemplatePart::PathFull => {
-                    push_text(&mut segments, &format!("{}{suffix}", format_path(&path, path_separator)));
+                    push_text(
+                        &mut segments,
+                        &format!("{}{suffix}", format_path(&path, path_separator)),
+                    );
                 }
                 TemplatePart::PathBasename => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    push_text(&mut segments, &format!("{}{suffix}", apply_separator(&name, path_separator)));
+                    push_text(
+                        &mut segments,
+                        &format!("{}{suffix}", apply_separator(&name, path_separator)),
+                    );
                 }
                 TemplatePart::PathParent => {
                     let parent = path
@@ -126,7 +133,10 @@ impl Template {
                 TemplatePart::PathNoExt => {
                     let s = path.display().to_string();
                     let no_ext = strip_extension(&s);
-                    push_text(&mut segments, &format!("{}{suffix}", apply_separator(&no_ext, path_separator)));
+                    push_text(
+                        &mut segments,
+                        &format!("{}{suffix}", apply_separator(&no_ext, path_separator)),
+                    );
                 }
                 TemplatePart::PathBasenameNoExt => {
                     let name = path
@@ -134,7 +144,10 @@ impl Template {
                         .unwrap_or_default()
                         .to_string_lossy()
                         .to_string();
-                    push_text(&mut segments, &format!("{}{suffix}", apply_separator(&name, path_separator)));
+                    push_text(
+                        &mut segments,
+                        &format!("{}{suffix}", apply_separator(&name, path_separator)),
+                    );
                 }
                 TemplatePart::RepeatFixed(s, n) => {
                     let repeated: String = s.repeat(*n);
@@ -324,9 +337,7 @@ fn parse_escape(
         Some(c) => Err(LatError::InvalidTemplate(format!(
             "unknown escape sequence: \\{c}"
         ))),
-        None => Err(LatError::InvalidTemplate(
-            "trailing backslash".into(),
-        )),
+        None => Err(LatError::InvalidTemplate("trailing backslash".into())),
     }
 }
 
@@ -387,17 +398,13 @@ fn parse_placeholder(
         s if s.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) => {
             // Repeat-fixed: {N*TEXT}
             let star_pos = s.find('*').ok_or_else(|| {
-                LatError::InvalidTemplate(format!(
-                    "expected '*' after repeat count in '{{{s}}}'"
-                ))
+                LatError::InvalidTemplate(format!("expected '*' after repeat count in '{{{s}}}'"))
             })?;
             let count_part = &s[..star_pos];
             let text = &s[star_pos + 1..];
 
             let count: usize = count_part.parse().map_err(|_| {
-                LatError::InvalidTemplate(format!(
-                    "invalid repeat count '{count_part}'"
-                ))
+                LatError::InvalidTemplate(format!("invalid repeat count '{count_part}'"))
             })?;
             if text.is_empty() {
                 return Err(LatError::InvalidTemplate(format!(
@@ -412,7 +419,7 @@ fn parse_placeholder(
     }
 }
 
-pub const DEFAULT_SEPARATOR: &str = "\\R{*─}\\R{} ({#C}/{#T})\\R{*─}\\R";
+pub const DEFAULT_SEPARATOR: &str = "\\R{*─} {} ({#C}/{#T}) {*─}\\R";
 
 #[cfg(test)]
 mod tests {
@@ -458,10 +465,7 @@ mod tests {
     #[test]
     fn parse_escapes() {
         let t = Template::parse("\\n\\t\\r\\\\\\{").unwrap();
-        assert_eq!(
-            t.parts,
-            vec![TemplatePart::Literal("\n\t\r\\{".into())]
-        );
+        assert_eq!(t.parts, vec![TemplatePart::Literal("\n\t\r\\{".into())]);
     }
 
     #[test]
@@ -552,12 +556,22 @@ mod tests {
             range_count: Some(42),
             total_lines: Some(42),
         };
-        let result = t.render(Path::new("foo.txt"), false, None, Some(20), None, Some(&info));
-        let lines: Vec<&str> = result.split('\n').map(|s| s.trim_end_matches('\r')).collect();
-        assert_eq!(lines.len(), 5);
+        let result = t.render(
+            Path::new("foo.txt"),
+            false,
+            None,
+            Some(20),
+            None,
+            Some(&info),
+        );
+        let lines: Vec<&str> = result
+            .split('\n')
+            .map(|s| s.trim_end_matches('\r'))
+            .collect();
+        assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], ""); // leading \R
-        assert_eq!(lines[2], "foo.txt (42/42)");
-        assert_eq!(lines[4], ""); // trailing \R
+        assert_eq!(lines[1], "─ foo.txt (42/42) ─");
+        assert_eq!(lines[2], ""); // trailing \R
     }
 
     #[test]

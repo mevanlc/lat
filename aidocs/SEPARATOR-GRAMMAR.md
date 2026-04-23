@@ -122,15 +122,14 @@ Escapes behave differently at the top level vs inside placeholders:
 ## Default separator
 
 ```
-\R{*─}\R{} ({#C}/{#T})\R{*─}\R
+\R{*─} {} ({#C}/{#T}) {*─}\R
 ```
 
 Renders as:
 
 ```
                             ← blank line
-────────────────────────────── full-width rule
-filename.txt (42/100)      ← path with line counts
-────────────────────────────── full-width rule
+──────── filename.txt (42/100) ────────
+            path with line counts centered in rule
                             ← blank line
 ```

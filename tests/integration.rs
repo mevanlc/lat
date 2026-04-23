@@ -121,7 +121,9 @@ fn gnu_no_options_nonewline() {
 #[test]
 fn gnu_no_options_big_input() {
     for n in [
-        0, 1, 42,
+        0,
+        1,
+        42,
         16 * 1024 - 7,
         16 * 1024 - 1,
         16 * 1024,
@@ -616,7 +618,9 @@ fn gnu_error_loop() {
         .arg(&p1)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Too many levels of symbolic links"));
+        .stderr(predicate::str::contains(
+            "Too many levels of symbolic links",
+        ));
 }
 
 // -- test_write_fast_read_error (permission denied) --
@@ -683,7 +687,9 @@ fn gnu_256_all_bytes_nonprinting() {
         .assert()
         .success()
         .stdout(predicate::str::contains("^@^A^B^C^D^E^F^G^H^I$"))
-        .stdout(predicate::str::contains("^K^L^M^N^O^P^Q^R^S^T^U^V^W^X^Y^Z^[^\\^]^^^_"))
+        .stdout(predicate::str::contains(
+            "^K^L^M^N^O^P^Q^R^S^T^U^V^W^X^Y^Z^[^\\^]^^^_",
+        ))
         .stdout(predicate::str::contains("^?M-^@M-^A"))
         .stdout(predicate::str::contains("M-~M-^?"));
 }
@@ -948,14 +954,20 @@ fn show_filename_default_separator() {
     let f = temp_file("hi\n");
     let path_str = f.path().to_str().unwrap();
     lat()
+        .env("COLUMNS", "120")
         .arg("-F")
         .arg(f.path())
         .assert()
         .success()
-        // Default template produces lines of ─ and the filename
+        // Default template centers the filename inside a single rule line.
+        .stdout(predicate::str::starts_with("\n"))
+        .stdout(predicate::str::contains(format!(" {path_str} (1/1) ")))
+        .stdout(predicate::str::contains(format!("─ {path_str} (1/1) ─")))
+        .stdout(predicate::str::contains("\nhi\n"))
         .stdout(predicate::str::contains("─"))
         .stdout(predicate::str::contains(path_str))
-        .stdout(predicate::str::contains("hi\n"));
+        .stdout(predicate::str::contains("hi\n"))
+        .stdout(predicate::str::contains(format!("\n{path_str} (1/1)\n")).not());
 }
 
 #[test]
@@ -1112,11 +1124,7 @@ fn squeeze_and_number() {
 #[test]
 fn empty_file() {
     let f = temp_file("");
-    lat()
-        .arg(f.path())
-        .assert()
-        .success()
-        .stdout("");
+    lat().arg(f.path()).assert().success().stdout("");
 }
 
 #[test]
@@ -1517,10 +1525,7 @@ fn implicit_lat_mode_implies_r_f_d_n() {
     let f = temp_file("a\nb\nc\nd\n");
     let path = f.path().to_str().unwrap();
     let basename = f.path().file_name().unwrap().to_str().unwrap();
-    let out = lat_default()
-        .arg(format!("{path}@2:3"))
-        .output()
-        .unwrap();
+    let out = lat_default().arg(format!("{path}@2:3")).output().unwrap();
     let stdout = String::from_utf8(out.stdout).unwrap();
     // implicit -n: line numbers present
     assert!(stdout.contains("     2\tb\n"), "expected numbered lines");

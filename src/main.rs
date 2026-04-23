@@ -41,8 +41,8 @@ PER-FILE RANGES (-R):
   times with different ranges. Use -@RANGE to filter stdin (e.g. -@1:10).
 
 SEPARATOR TEMPLATES:
-  The default template is: \\R{*─}\\R{} ({#C}/{#T})\\R{*─}\\R
-  (blank line, full-width rule, filename with line counts, rule, blank line)
+  The default template is: \\R{*─} {} ({#C}/{#T}) {*─}\\R
+  (blank line, filename with line counts centered inside a full-width rule, blank line)
 
   Path placeholders:
     {}    Full path          {/}   Basename
@@ -72,7 +72,8 @@ struct Args {
     // --- lat-specific ---
     /// Disable implicit -RFDn (act as plain cat)
     #[arg(
-        short = 'C', long = "cat",
+        short = 'C',
+        long = "cat",
         long_help = "By default, lat implicitly enables -R (per-file @RANGE syntax), \
             -F (filename separators), -D (directory listing), and -n (line numbering). \
             Use -C to disable these defaults; each can still be re-enabled explicitly \
@@ -91,7 +92,8 @@ struct Args {
 
     /// Enable FILE@RANGE syntax for per-file ranges
     #[arg(
-        short = 'R', long = "at-range",
+        short = 'R',
+        long = "at-range",
         conflicts_with = "line_ranges",
         long_help = "Enable FILE@RANGE syntax in file arguments for per-file line ranges \
             (e.g. file.txt@1:10). Files without @RANGE are shown in full. \
@@ -101,7 +103,8 @@ struct Args {
 
     /// Enable directory listing
     #[arg(
-        short = 'D', long = "dir",
+        short = 'D',
+        long = "dir",
         long_help = "Enable passing directory names to lat. Otherwise lat produces \
             an error when passed the path to a directory. Lat will display the \
             directory in a manner similar to how it displays files, with the \
@@ -112,7 +115,8 @@ struct Args {
 
     /// Show filename separator before each file
     #[arg(
-        short = 'F', long = "show-filename",
+        short = 'F',
+        long = "show-filename",
         long_help = "Show a filename separator before each file. Enabled by default \
             in lat mode (see -C)."
     )]
@@ -120,14 +124,17 @@ struct Args {
 
     /// Separator template (implies -F, see --help)
     #[arg(
-        short = 'S', long = "separator", value_name = "TEMPLATE",
+        short = 'S',
+        long = "separator",
+        value_name = "TEMPLATE",
         long_help = "Set separator template (implies -F). See SEPARATOR TEMPLATES."
     )]
     separator: Option<String>,
 
     /// Use absolute paths in separator placeholders
     #[arg(
-        short = 'B', long = "absolute-paths",
+        short = 'B',
+        long = "absolute-paths",
         long_help = "Use absolute paths when expanding separator path placeholders \
             like {} and {/}. By default, placeholders use the original path \
             string from the command line."
@@ -136,7 +143,8 @@ struct Args {
 
     /// Replace OS path separator in placeholders
     #[arg(
-        long = "path-separator", value_name = "STRING",
+        long = "path-separator",
+        value_name = "STRING",
         long_help = "Replace the OS path separator (e.g. \\ on Windows, / on Unix) \
             with STRING when expanding separator path placeholders. This only affects \
             placeholder output, not file lookup."
@@ -146,7 +154,8 @@ struct Args {
     // --- cat-compatible ---
     /// Number all output lines
     #[arg(
-        short = 'n', long = "number",
+        short = 'n',
+        long = "number",
         long_help = "Number all output lines. Enabled by default in lat mode (see -C). \
             With -r or -R ranges, displayed line numbers match original file positions \
             (so may be non-contiguous)."
@@ -155,58 +164,58 @@ struct Args {
 
     /// Number non-empty output lines (overrides -n)
     #[arg(
-        short = 'b', long = "number-nonblank",
+        short = 'b',
+        long = "number-nonblank",
         long_help = "Number non-empty output lines. Overrides -n."
     )]
     number_nonblank: bool,
 
     /// Suppress repeated empty output lines
     #[arg(
-        short = 's', long = "squeeze-blank",
+        short = 's',
+        long = "squeeze-blank",
         long_help = "Suppress repeated empty output lines (like cat -s)."
     )]
     squeeze_blank: bool,
 
     /// Equivalent to -vET
     #[arg(
-        short = 'A', long = "show-all",
+        short = 'A',
+        long = "show-all",
         long_help = "Show all non-printing characters and ends/tabs. Equivalent to -vET."
     )]
     show_all: bool,
 
     /// Display $ at end of each line
     #[arg(
-        short = 'E', long = "show-ends",
+        short = 'E',
+        long = "show-ends",
         long_help = "Display a $ at end of each line (like cat -E)."
     )]
     show_ends: bool,
 
     /// Display TAB characters as ^I
     #[arg(
-        short = 'T', long = "show-tabs",
+        short = 'T',
+        long = "show-tabs",
         long_help = "Display TAB characters as ^I (like cat -T)."
     )]
     show_tabs: bool,
 
     /// Use ^ and M- notation, except for LF and TAB
     #[arg(
-        short = 'v', long = "show-nonprinting",
+        short = 'v',
+        long = "show-nonprinting",
         long_help = "Use ^ and M- notation, except for LF and TAB (like cat -v)."
     )]
     show_nonprinting: bool,
 
     /// Equivalent to -vE
-    #[arg(
-        short = 'e',
-        long_help = "Equivalent to -vE."
-    )]
+    #[arg(short = 'e', long_help = "Equivalent to -vE.")]
     show_nonprinting_ends: bool,
 
     /// Equivalent to -vT
-    #[arg(
-        short = 't',
-        long_help = "Equivalent to -vT."
-    )]
+    #[arg(short = 't', long_help = "Equivalent to -vT.")]
     show_nonprinting_tabs: bool,
 
     /// (ignored)
@@ -221,8 +230,7 @@ fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String>
         return Ok((PathBuf::from(arg), None));
     }
     if let Some(range_part) = arg.strip_prefix("-@") {
-        let range = LineRange::parse(range_part)
-            .map_err(|e| format!("-@{range_part}: {e}"))?;
+        let range = LineRange::parse(range_part).map_err(|e| format!("-@{range_part}: {e}"))?;
         return Ok((PathBuf::from("-"), Some(RangeSet::new(vec![range]))));
     }
 
@@ -509,8 +517,10 @@ fn main() {
     // Determine output options
     let show_ends = args.show_all || args.show_ends || args.show_nonprinting_ends;
     let show_tabs = args.show_all || args.show_tabs || args.show_nonprinting_tabs;
-    let show_nonprint =
-        args.show_all || args.show_nonprinting_ends || args.show_nonprinting_tabs || args.show_nonprinting;
+    let show_nonprint = args.show_all
+        || args.show_nonprinting_ends
+        || args.show_nonprinting_tabs
+        || args.show_nonprinting;
 
     let number = if args.number_nonblank {
         NumberingMode::NonEmpty
@@ -534,11 +544,7 @@ fn main() {
     // Terminal width: tty > $COLUMNS > 80
     let terminal_width = terminal_size::terminal_size()
         .map(|(w, _)| w.0 as usize)
-        .or_else(|| {
-            std::env::var("COLUMNS")
-                .ok()
-                .and_then(|s| s.parse().ok())
-        })
+        .or_else(|| std::env::var("COLUMNS").ok().and_then(|s| s.parse().ok()))
         .unwrap_or(80);
 
     let errors = cat::cat_files(
