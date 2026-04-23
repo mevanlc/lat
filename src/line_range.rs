@@ -10,10 +10,7 @@ impl LineRange {
     pub fn parse(s: &str) -> Result<Self, LatError> {
         let s = s.trim();
         if s.is_empty() {
-            return Err(LatError::InvalidRange(
-                s.to_string(),
-                "empty range".into(),
-            ));
+            return Err(LatError::InvalidRange(s.to_string(), "empty range".into()));
         }
 
         if let Some(colon) = s.find(':') {
@@ -53,7 +50,10 @@ impl LineRange {
 
 fn parse_line_num(s: &str, original: &str) -> Result<usize, LatError> {
     let n: usize = s.parse().map_err(|_| {
-        LatError::InvalidRange(original.to_string(), format!("'{s}' is not a valid line number"))
+        LatError::InvalidRange(
+            original.to_string(),
+            format!("'{s}' is not a valid line number"),
+        )
     })?;
     if n == 0 {
         return Err(LatError::InvalidRange(
@@ -142,7 +142,11 @@ impl RangeSet {
             if r.start > total {
                 break;
             }
-            let r_end = if r.end == usize::MAX { total } else { r.end.min(total) };
+            let r_end = if r.end == usize::MAX {
+                total
+            } else {
+                r.end.min(total)
+            };
             if r_end < r.start {
                 continue;
             }
@@ -181,7 +185,13 @@ mod tests {
     #[test]
     fn parse_open_end() {
         let r = LineRange::parse("5:").unwrap();
-        assert_eq!(r, LineRange { start: 5, end: usize::MAX });
+        assert_eq!(
+            r,
+            LineRange {
+                start: 5,
+                end: usize::MAX
+            }
+        );
     }
 
     #[test]

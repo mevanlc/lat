@@ -194,10 +194,7 @@ pub fn cat_path(
         }
         #[cfg(unix)]
         Ok(InputType::Socket) => {
-            return Err(format!(
-                "{}: No such device or address",
-                path.display()
-            ));
+            return Err(format!("{}: No such device or address", path.display()));
         }
         Ok(InputType::File) => match File::open(path) {
             Ok(f) => cat_reader(f, options, state, ranges, false, writer),
@@ -250,7 +247,10 @@ fn list_directory(path: &Path, writer: &mut impl Write) -> Result<(), String> {
             #[cfg(unix)]
             let mode = {
                 use std::os::unix::fs::PermissionsExt;
-                entry.metadata().map(|m| m.permissions().mode()).unwrap_or(0)
+                entry
+                    .metadata()
+                    .map(|m| m.permissions().mode())
+                    .unwrap_or(0)
             };
             #[cfg(not(unix))]
             let mode = 0u32;
@@ -476,11 +476,7 @@ fn write_new_line(
     Ok(())
 }
 
-fn write_end(
-    writer: &mut impl Write,
-    in_buf: &[u8],
-    options: &OutputOptions,
-) -> io::Result<usize> {
+fn write_end(writer: &mut impl Write, in_buf: &[u8], options: &OutputOptions) -> io::Result<usize> {
     if options.show_nonprint {
         write_nonprint_to_end(in_buf, writer, options.tab().as_bytes())
     } else if options.show_tabs {
@@ -522,11 +518,7 @@ fn write_tab_to_end(mut in_buf: &[u8], writer: &mut impl Write) -> io::Result<us
     }
 }
 
-fn write_nonprint_to_end(
-    in_buf: &[u8],
-    writer: &mut impl Write,
-    tab: &[u8],
-) -> io::Result<usize> {
+fn write_nonprint_to_end(in_buf: &[u8], writer: &mut impl Write, tab: &[u8]) -> io::Result<usize> {
     let mut count = 0;
     for byte in in_buf.iter().copied() {
         if byte == b'\n' {
@@ -614,7 +606,11 @@ pub fn cat_files(
                             None => {
                                 let raw_begin = rs.first_start();
                                 let raw_end = rs.last_end();
-                                let end = if raw_end == usize::MAX { None } else { Some(raw_end) };
+                                let end = if raw_end == usize::MAX {
+                                    None
+                                } else {
+                                    Some(raw_end)
+                                };
                                 (Some(raw_begin), end)
                             }
                         };

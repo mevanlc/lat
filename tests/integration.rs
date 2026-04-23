@@ -1,4 +1,5 @@
 use assert_cmd::Command;
+use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
 use std::io::Write;
 use tempfile::NamedTempFile;
@@ -7,13 +8,13 @@ fn lat() -> Command {
     // Most tests are validating cat-compatible behavior. `lat` defaults to "lat mode"
     // (separators, -R parsing, directory listing, numbering), so opt into plain-cat
     // behavior for the default test helper.
-    let mut cmd = Command::cargo_bin("lat").unwrap();
+    let mut cmd = cargo_bin_cmd!("lat");
     cmd.arg("-C");
     cmd
 }
 
 fn lat_default() -> Command {
-    Command::cargo_bin("lat").unwrap()
+    cargo_bin_cmd!("lat")
 }
 
 fn temp_file(content: &str) -> NamedTempFile {
@@ -565,14 +566,13 @@ fn gnu_squeeze_blank_before_numbering() {
 // -- test_u_ignored --
 #[test]
 fn gnu_u_ignored() {
-    for param in ["-u"] {
-        lat()
-            .arg(param)
-            .write_stdin("hello")
-            .assert()
-            .success()
-            .stdout("hello");
-    }
+    let param = "-u";
+    lat()
+        .arg(param)
+        .write_stdin("hello")
+        .assert()
+        .success()
+        .stdout("hello");
 }
 
 #[test]
@@ -918,7 +918,7 @@ fn show_filename_custom_template() {
         .arg(f.path())
         .assert()
         .success()
-        .stdout(predicate::str::starts_with(&format!(
+        .stdout(predicate::str::starts_with(format!(
             "=== {path_str} ===\nhello\n"
         )));
 }
@@ -932,7 +932,7 @@ fn show_filename_basename_placeholder() {
         .arg(f.path())
         .assert()
         .success()
-        .stdout(predicate::str::starts_with(&format!(
+        .stdout(predicate::str::starts_with(format!(
             "### {basename}\nhello\n"
         )));
 }
@@ -1013,7 +1013,7 @@ fn show_filename_no_ext_placeholder() {
         .arg(&path)
         .assert()
         .success()
-        .stdout(predicate::str::starts_with(&format!("{no_ext}\nx\n")));
+        .stdout(predicate::str::starts_with(format!("{no_ext}\nx\n")));
 }
 
 // --- Error handling ---
@@ -1303,7 +1303,7 @@ fn absolute_paths_flag() {
         .arg(f.path())
         .assert()
         .success()
-        .stdout(predicate::str::starts_with(&format!(
+        .stdout(predicate::str::starts_with(format!(
             "{}\ncontent\n",
             abs.display()
         )));
