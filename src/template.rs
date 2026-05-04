@@ -12,6 +12,7 @@ pub enum TemplatePart {
     PathBasenameNoExt,
     RepeatFixed(String, usize),
     RepeatFill(String),
+    RepeatFillMin(String, usize),
     LineBegin,
     LineEnd,
     LineCount,
@@ -93,7 +94,7 @@ impl Template {
         // Pass 1: expand all fixed-width parts into segments, keeping fills separate
         enum Segment {
             Text(String),
-            Fill(String),
+            Fill { text: String, min_reps: usize },
         }
 
         let mut segments: Vec<Segment> = Vec::new();
@@ -154,7 +155,16 @@ impl Template {
                     push_text(&mut segments, &repeated);
                 }
                 TemplatePart::RepeatFill(s) => {
-                    segments.push(Segment::Fill(s.clone()));
+                    segments.push(Segment::Fill {
+                        text: s.clone(),
+                        min_reps: 0,
+                    });
+                }
+                TemplatePart::RepeatFillMin(s, min_reps) => {
+                    segments.push(Segment::Fill {
+                        text: s.clone(),
+                        min_reps: *min_reps,
+                    });
                 }
                 TemplatePart::LineBegin => {
                     if let Some(info) = line_info {
@@ -189,13 +199,18 @@ impl Template {
 
         // Pass 2: distribute fills per line
         // Flatten into lines, where each line is a vec of segments
-        let has_fills = segments.iter().any(|s| matches!(s, Segment::Fill(_)));
+        let has_fills = segments.iter().any(|s| matches!(s, Segment::Fill { .. }));
         if !has_fills || terminal_width.is_none() {
-            // No fills or no width info: just concatenate text segments
+            // No width info: render only the guaranteed minimum fill repeats.
             let mut out = String::new();
             for seg in &segments {
-                if let Segment::Text(s) = seg {
-                    out.push_str(s);
+                match seg {
+                    Segment::Text(s) => out.push_str(s),
+                    Segment::Fill { text, min_reps } => {
+                        for _ in 0..*min_reps {
+                            out.push_str(text);
+                        }
+                    }
                 }
             }
             return out;
@@ -204,8 +219,8 @@ impl Template {
         let tw = terminal_width.unwrap();
 
         // Split segments into lines at \n boundaries within Text segments
-        // Each line is a list of (text, Option<fill_string>) pairs
-        let mut lines: Vec<Vec<(&str, Option<&str>)>> = vec![vec![]];
+        // Each line is a list of (text, Option<(fill_string, min_reps)>) pairs
+        let mut lines: Vec<Vec<(&str, Option<(&str, usize)>)>> = vec![vec![]];
 
         for seg in &segments {
             match seg {
@@ -219,8 +234,11 @@ impl Template {
                         lines.last_mut().unwrap().push((part, None));
                     }
                 }
-                Segment::Fill(s) => {
-                    lines.last_mut().unwrap().push(("", Some(s.as_str())));
+                Segment::Fill { text, min_reps } => {
+                    lines
+                        .last_mut()
+                        .unwrap()
+                        .push(("", Some((text.as_str(), *min_reps))));
                 }
             }
         }
@@ -245,14 +263,16 @@ impl Template {
 
                 let mut out = String::new();
                 for (text, fill) in line_parts {
-                    if let Some(fill_str) = fill {
+                    if let Some((fill_str, min_reps)) = fill {
                         if !fill_str.is_empty() {
                             let fill_char_width = UnicodeWidthStr::width(*fill_str);
-                            if fill_char_width > 0 {
-                                let reps = per_fill / fill_char_width;
-                                for _ in 0..reps {
-                                    out.push_str(fill_str);
-                                }
+                            let dynamic_reps = if fill_char_width > 0 {
+                                per_fill / fill_char_width
+                            } else {
+                                0
+                            };
+                            for _ in 0..dynamic_reps.max(*min_reps) {
+                                out.push_str(fill_str);
                             }
                         }
                     } else {
@@ -395,6 +415,26 @@ fn parse_placeholder(
             }
             Ok(TemplatePart::RepeatFill(text.to_string()))
         }
+        s if s.starts_with('-') => {
+            // Repeat-fill with minimum repetitions: {-N*TEXT}
+            let star_pos = s.find('*').ok_or_else(|| {
+                LatError::InvalidTemplate(format!(
+                    "expected '*' after repeat-fill minimum in '{{{s}}}'"
+                ))
+            })?;
+            let count_part = &s[1..star_pos];
+            let text = &s[star_pos + 1..];
+
+            let min_reps: usize = count_part.parse().map_err(|_| {
+                LatError::InvalidTemplate(format!("invalid repeat-fill minimum '{count_part}'"))
+            })?;
+            if text.is_empty() {
+                return Err(LatError::InvalidTemplate(format!(
+                    "repeat placeholder has empty text: {{{s}}}"
+                )));
+            }
+            Ok(TemplatePart::RepeatFillMin(text.to_string(), min_reps))
+        }
         s if s.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) => {
             // Repeat-fixed: {N*TEXT}
             let star_pos = s.find('*').ok_or_else(|| {
@@ -419,7 +459,7 @@ fn parse_placeholder(
     }
 }
 
-pub const DEFAULT_SEPARATOR: &str = "\\R{*─} {} ({#C}/{#T}) {*─}\\R";
+pub const DEFAULT_SEPARATOR: &str = "\\R{-2*─} {} ({#C}/{#T}) {-2*─}\\R";
 
 #[cfg(test)]
 mod tests {
@@ -460,6 +500,12 @@ mod tests {
     fn parse_repeat_fill() {
         let t = Template::parse("{*─}").unwrap();
         assert_eq!(t.parts, vec![TemplatePart::RepeatFill("─".into())]);
+    }
+
+    #[test]
+    fn parse_repeat_fill_min() {
+        let t = Template::parse("{-2*─}").unwrap();
+        assert_eq!(t.parts, vec![TemplatePart::RepeatFillMin("─".into(), 2)]);
     }
 
     #[test]
@@ -532,6 +578,34 @@ mod tests {
     }
 
     #[test]
+    fn render_fill_min_when_content_exceeds_width() {
+        let t = Template::parse("abcdefghij{-2*=}").unwrap();
+        let result = t.render(Path::new("x"), false, None, Some(5), None, None);
+        assert_eq!(result, "abcdefghij==");
+    }
+
+    #[test]
+    fn render_fill_min_only_when_dynamic_fill_is_smaller() {
+        let t = Template::parse("ab{-2*=}cd").unwrap();
+        let result = t.render(Path::new("x"), false, None, Some(10), None, None);
+        assert_eq!(result, "ab======cd");
+    }
+
+    #[test]
+    fn render_fill_min_without_width_info() {
+        let t = Template::parse("ab{-2*=}cd").unwrap();
+        let result = t.render(Path::new("x"), false, None, None, None, None);
+        assert_eq!(result, "ab==cd");
+    }
+
+    #[test]
+    fn render_fill_min_with_multi_char_text() {
+        let t = Template::parse("long{-2*==}").unwrap();
+        let result = t.render(Path::new("x"), false, None, Some(1), None, None);
+        assert_eq!(result, "long====");
+    }
+
+    #[test]
     fn render_two_fills_on_one_line() {
         let t = Template::parse("{*=}XX{*=}").unwrap();
         let result = t.render(Path::new("x"), false, None, Some(10), None, None);
@@ -570,7 +644,7 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], ""); // leading \R
-        assert_eq!(lines[1], "─ foo.txt (42/42) ─");
+        assert_eq!(lines[1], "── foo.txt (42/42) ──");
         assert_eq!(lines[2], ""); // trailing \R
     }
 

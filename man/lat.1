@@ -181,7 +181,7 @@ The
 separator is rendered once before each file's content.
 The default separator is:
 .IP
-.BR "\eR{*─} {} ({#C}/{#T}) {*─}\eR"
+.BR "\eR{\-2*─} {} ({#C}/{#T}) {\-2*─}\eR"
 .PP
 This expands to a blank line, then the file name and line counts centered
 inside a full-width rule, followed by a trailing blank line.
@@ -217,6 +217,14 @@ Repeat
 to fill the remaining terminal width on the current line.
 If multiple fill placeholders appear on a line, the remaining width is divided
 evenly among them.
+.TP
+.BI {\- N *TEXT}
+Repeat
+.I TEXT
+to fill the remaining terminal width on the current line, but emit at least
+.I N
+repetitions of
+.IR TEXT .
 
 .SS Escapes
 Outside placeholders,

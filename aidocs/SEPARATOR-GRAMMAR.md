@@ -43,6 +43,7 @@ placeholder     = '{' , ph-body , '}' ;
 ph-body         = path-ph
                 | line-ph
                 | repeat-fill
+                | repeat-fill-min
                 | repeat-fixed ;
 
 
@@ -76,11 +77,14 @@ line-id         = 'B'                            (* range begin line *)
 (*   '{' fully determines the placeholder kind:                            *)
 (*                                                                         *)
 (*     }        → path (full)       {/} {//} {.} {/.} → path variants     *)
-(*     #        → line number       {*…} → repeat-fill                     *)
-(*     digit    → repeat-fixed      everything else → error                *)
+(*     #        → line number       {*…}  → repeat-fill                    *)
+(*     -        → repeat-fill-min   digit → repeat-fixed                   *)
+(*     everything else → error                                             *)
 (*                                                                         *)
 
 repeat-fill     = '*' , ph-text ;                (* {*─}   fill to terminal width *)
+
+repeat-fill-min = '-' , INTEGER , '*' , ph-text ; (* {-2*─} fill, min 2 repeats *)
 
 repeat-fixed    = INTEGER , '*' , ph-text ;      (* {3*─}  repeat N times *)
 
@@ -108,6 +112,7 @@ character**:
 | `.`        | path (no ext)  | `{.}`                   |
 | `#`        | line number    | `{#B}` `{#C}` `{#T}`   |
 | `*`        | repeat-fill    | `{*─}` `{*=}`           |
+| `-`        | repeat-fill-min | `{-2*─}` `{-4*=}`      |
 | `0`–`9`    | repeat-fixed   | `{3*─}` `{40*=}`       |
 | other      | **error**      |                         |
 
@@ -122,7 +127,7 @@ Escapes behave differently at the top level vs inside placeholders:
 ## Default separator
 
 ```
-\R{*─} {} ({#C}/{#T}) {*─}\R
+\R{-2*─} {} ({#C}/{#T}) {-2*─}\R
 ```
 
 Renders as:

@@ -614,13 +614,11 @@ fn gnu_error_loop() {
     std::os::unix::fs::symlink(&p3, &p2).unwrap();
     std::os::unix::fs::symlink(&p1, &p3).unwrap();
 
-    lat()
-        .arg(&p1)
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "Too many levels of symbolic links",
-        ));
+    lat().arg(&p1).assert().failure().stderr(
+        predicate::str::contains("Too many levels of symbolic links").or(predicate::str::contains(
+            "Too many symbolic links encountered",
+        )),
+    );
 }
 
 // -- test_write_fast_read_error (permission denied) --
