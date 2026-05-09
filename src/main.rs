@@ -10,6 +10,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use template::Template;
 
+const STDIN_AT_RANGE_ARG_PREFIX: &str = "\x1Flat-stdin-at-range:";
+
 #[derive(Parser)]
 #[command(
     name = "lat",
@@ -230,7 +232,10 @@ fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String>
     if arg == "-" {
         return Ok((PathBuf::from(arg), None));
     }
-    if let Some(range_part) = arg.strip_prefix("-@") {
+    if let Some(range_part) = arg
+        .strip_prefix("-@")
+        .or_else(|| arg.strip_prefix(STDIN_AT_RANGE_ARG_PREFIX))
+    {
         let range = LineRange::parse(range_part).map_err(|e| format!("-@{range_part}: {e}"))?;
         return Ok((PathBuf::from("-"), Some(RangeSet::new(vec![range]))));
     }
@@ -253,6 +258,29 @@ fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String>
 
     // No @ or unparseable range: treat as literal filename
     Ok((PathBuf::from(arg), None))
+}
+
+fn preprocess_stdin_at_range_args<I>(args: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    args.into_iter()
+        .enumerate()
+        .map(|(i, arg)| {
+            if i > 0
+                && let Some(s) = arg.as_os_str().to_str()
+                && let Some(range_part) = s.strip_prefix("-@")
+            {
+                return OsString::from(format!("{STDIN_AT_RANGE_ARG_PREFIX}{range_part}"));
+            }
+            arg
+        })
+        .collect()
+}
+
+fn is_preprocessed_stdin_at_range_arg(path: &PathBuf) -> bool {
+    path.to_string_lossy()
+        .starts_with(STDIN_AT_RANGE_ARG_PREFIX)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -451,11 +479,17 @@ fn main() {
 
     maybe_print_help_plus_flag_details_then_exit();
 
-    let args = Args::parse();
+    let args = Args::parse_from(preprocess_stdin_at_range_args(std::env::args_os()));
 
     // Build files with per-file ranges
     let implicit_lat = !args.cat_mode;
-    let at_range_active = args.at_range || (implicit_lat && args.line_ranges.is_empty());
+    let has_stdin_at_range_arg = args.files.iter().any(is_preprocessed_stdin_at_range_arg);
+    if has_stdin_at_range_arg && !args.line_ranges.is_empty() {
+        eprintln!("lat: -@RANGE cannot be combined with -r/--line-range");
+        std::process::exit(1);
+    }
+    let at_range_active =
+        args.at_range || has_stdin_at_range_arg || (implicit_lat && args.line_ranges.is_empty());
 
     let files_with_ranges: Vec<(PathBuf, Option<RangeSet>)> = if at_range_active {
         // -R mode: parse FILE@RANGE syntax

@@ -1454,12 +1454,48 @@ fn at_range_stdin_bare_works() {
 fn at_range_stdin_with_range() {
     lat()
         .arg("-R")
-        .arg("--")
         .arg("-@2:3")
         .write_stdin("a\nb\nc\nd\ne\n")
         .assert()
         .success()
         .stdout("b\nc\n");
+}
+
+#[test]
+fn at_range_stdin_preserves_order() {
+    let f1 = temp_file("file1\n");
+    let f2 = temp_file("file2\n");
+    lat()
+        .arg("-R")
+        .arg(f1.path())
+        .arg("-@2:3")
+        .arg(f2.path())
+        .write_stdin("a\nb\nc\nd\ne\n")
+        .assert()
+        .success()
+        .stdout("file1\nb\nc\nfile2\n");
+}
+
+#[test]
+fn at_range_stdin_allows_options_afterward() {
+    lat()
+        .arg("-R")
+        .arg("-@2:3")
+        .arg("-n")
+        .write_stdin("a\nb\nc\nd\ne\n")
+        .assert()
+        .success()
+        .stdout("     2\tb\n     3\tc\n");
+}
+
+#[test]
+fn at_range_stdin_conflicts_with_line_range() {
+    lat_default()
+        .args(["-r", "1", "-@2:3"])
+        .write_stdin("a\nb\nc\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("-@RANGE cannot be combined"));
 }
 
 #[test]
