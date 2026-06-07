@@ -1462,6 +1462,27 @@ fn at_range_stdin_with_range() {
 }
 
 #[test]
+fn at_range_stdin_with_range_no_dash() {
+    lat()
+        .arg("-R")
+        .arg("@2:3")
+        .write_stdin("a\nb\nc\nd\ne\n")
+        .assert()
+        .success()
+        .stdout("b\nc\n");
+}
+
+#[test]
+fn at_range_stdin_with_range_no_dash_default_mode() {
+    lat()
+        .arg("@2:3")
+        .write_stdin("a\nb\nc\nd\ne\n")
+        .assert()
+        .success()
+        .stdout("b\nc\n");
+}
+
+#[test]
 fn at_range_stdin_preserves_order() {
     let f1 = temp_file("file1\n");
     let f2 = temp_file("file2\n");

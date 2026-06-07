@@ -40,7 +40,8 @@ PER-FILE RANGES (-R):
     file.txt@10:      Line 10 to end
 
   Files without @ are shown in full. The same file can appear multiple
-  times with different ranges. Use -@RANGE to filter stdin (e.g. -@1:10).
+  times with different ranges. Use -@RANGE (or @RANGE) to filter stdin
+  (e.g. -@1:10 or @1:10).
 
 SEPARATOR TEMPLATES:
   The default template is: \\R{-2*─} {} ({#C}/{#T}) {-2*─}\\R
@@ -100,7 +101,8 @@ struct Args {
         conflicts_with = "line_ranges",
         long_help = "Enable FILE@RANGE syntax in file arguments for per-file line ranges \
             (e.g. file.txt@1:10). Files without @RANGE are shown in full. \
-            Use -@RANGE to filter stdin (e.g. -@1:10). Cannot be combined with -r."
+            Use -@RANGE (or @RANGE) to filter stdin (e.g. -@1:10 or @1:10). \
+            Cannot be combined with -r."
     )]
     at_range: bool,
 
@@ -228,7 +230,7 @@ struct Args {
 
 /// Parse a file argument with optional @RANGE suffix (used with -R).
 fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String> {
-    // Stdin: bare "-" or "-@RANGE"
+    // Stdin: bare "-" or -@RANGE / @RANGE
     if arg == "-" {
         return Ok((PathBuf::from(arg), None));
     }
@@ -269,7 +271,10 @@ where
         .map(|(i, arg)| {
             if i > 0
                 && let Some(s) = arg.as_os_str().to_str()
-                && let Some(range_part) = s.strip_prefix("-@")
+                && let Some(range_part) = s.strip_prefix("-@").or_else(|| {
+                    let range_part = s.strip_prefix("@")?;
+                    LineRange::parse(range_part).ok().map(|_| range_part)
+                })
             {
                 return OsString::from(format!("{STDIN_AT_RANGE_ARG_PREFIX}{range_part}"));
             }
