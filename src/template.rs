@@ -27,6 +27,9 @@ pub struct LineInfo {
     pub total_lines: Option<usize>,
 }
 
+type SegmentText<'a> = (&'a str, Option<(&'a str, usize)>);
+type LineSegments<'a> = Vec<SegmentText<'a>>;
+
 #[derive(Debug, Clone)]
 pub struct Template {
     parts: Vec<TemplatePart>,
@@ -220,7 +223,7 @@ impl Template {
 
         // Split segments into lines at \n boundaries within Text segments
         // Each line is a list of (text, Option<(fill_string, min_reps)>) pairs
-        let mut lines: Vec<Vec<(&str, Option<(&str, usize)>)>> = vec![vec![]];
+        let mut lines: Vec<LineSegments<'_>> = vec![vec![]];
 
         for seg in &segments {
             match seg {

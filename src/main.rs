@@ -283,7 +283,7 @@ where
         .collect()
 }
 
-fn is_preprocessed_stdin_at_range_arg(path: &PathBuf) -> bool {
+fn is_preprocessed_stdin_at_range_arg(path: &std::path::Path) -> bool {
     path.to_string_lossy()
         .starts_with(STDIN_AT_RANGE_ARG_PREFIX)
 }
@@ -488,7 +488,10 @@ fn main() {
 
     // Build files with per-file ranges
     let implicit_lat = !args.cat_mode;
-    let has_stdin_at_range_arg = args.files.iter().any(is_preprocessed_stdin_at_range_arg);
+    let has_stdin_at_range_arg = args
+        .files
+        .iter()
+        .any(|path| is_preprocessed_stdin_at_range_arg(path));
     if has_stdin_at_range_arg && !args.line_ranges.is_empty() {
         eprintln!("lat: -@RANGE cannot be combined with -r/--line-range");
         std::process::exit(1);
