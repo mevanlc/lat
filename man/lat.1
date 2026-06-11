@@ -45,7 +45,7 @@ at end of each line.
 .TP
 .BR \-n ", " \-\-number
 Number all output lines.
-Line numbers continue across files.
+Line numbers reset for each file.
 .TP
 .BR \-s ", " \-\-squeeze\-blank
 Suppress repeated empty output lines.
@@ -185,10 +185,10 @@ The
 separator is rendered once before each file's content.
 The default separator is:
 .IP
-.BR "\eR{\-2*─} {} ({#C}/{#T}) {\-2*─}\eR"
+.BR "\eR─── {} ({#C} shown / {#T} total) {\-2*─}\eR"
 .PP
-This expands to a blank line, then the file name and line counts centered
-inside a full-width rule, followed by a trailing blank line.
+This expands to a blank line, then a fixed separator prefix followed by
+the file name and line counts, then an expanding right-side rule.
 
 Template text supports:
 .SS Placeholders

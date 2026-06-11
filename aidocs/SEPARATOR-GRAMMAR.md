@@ -127,14 +127,14 @@ Escapes behave differently at the top level vs inside placeholders:
 ## Default separator
 
 ```
-\R{-2*─} {} ({#C}/{#T}) {-2*─}\R
+\R─── {} ({#C} shown / {#T} total) {-2*─}\R
 ```
 
 Renders as:
 
 ```
                             ← blank line
-──────── filename.txt (42/100) ────────
-            path with line counts centered in rule
+─── filename.txt (42 shown / 100 total) ─────────────
+    fixed left prefix, path with line counts, expanding right rule
                             ← blank line
 ```

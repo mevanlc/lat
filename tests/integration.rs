@@ -232,8 +232,8 @@ fn gnu_output_multi_files_print_all_chars() {
     let f256 = temp_file_bytes(&data_256);
 
     let expected = "     1\tabcde$\n     2\tfghij$\n     3\tklmno$\n     4\tpqrst$\n     \
-         5\tuvwxyz$\n     6\t^@^A^B^C^D^E^F^G^H^I$\n     \
-         7\t^K^L^M^N^O^P^Q^R^S^T^U^V^W^X^Y^Z^[^\\^]^^^_ \
+         5\tuvwxyz$\n     1\t^@^A^B^C^D^E^F^G^H^I$\n     \
+         2\t^K^L^M^N^O^P^Q^R^S^T^U^V^W^X^Y^Z^[^\\^]^^^_ \
          !\"#$%&'()*+,-./0123456789:;\
          <=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~^?M-^@M-^AM-^\
          BM-^CM-^DM-^EM-^FM-^GM-^HM-^IM-^JM-^KM-^LM-^MM-^NM-^OM-^PM-^QM-^RM-^SM-^TM-^UM-^V\
@@ -260,8 +260,8 @@ fn gnu_output_multi_files_print_all_chars_repeated() {
     let f256 = temp_file_bytes(&data_256);
 
     let expected = "     1\tabcde$\n     2\tfghij$\n     3\tklmno$\n     4\tpqrst$\n     \
-         5\tuvwxyz$\n     6\t^@^A^B^C^D^E^F^G^H^I$\n     \
-         7\t^K^L^M^N^O^P^Q^R^S^T^U^V^W^X^Y^Z^[^\\^]^^^_ \
+         5\tuvwxyz$\n     1\t^@^A^B^C^D^E^F^G^H^I$\n     \
+         2\t^K^L^M^N^O^P^Q^R^S^T^U^V^W^X^Y^Z^[^\\^]^^^_ \
          !\"#$%&'()*+,-./0123456789:;\
          <=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~^?M-^@M-^AM-^\
          BM-^CM-^DM-^EM-^FM-^GM-^HM-^IM-^JM-^KM-^LM-^MM-^NM-^OM-^PM-^QM-^RM-^SM-^TM-^UM-^V\
@@ -293,8 +293,8 @@ fn gnu_numbered_lines_no_trailing_newline() {
         .assert()
         .success()
         .stdout(
-            "     1\ttext without a trailing newlineabcde\n     2\tfghij\n     \
-             3\tklmno\n     4\tpqrst\n     5\tuvwxyz\n",
+            "     1\ttext without a trailing newlineabcde\n     1\tfghij\n     \
+             2\tklmno\n     3\tpqrst\n     4\tuvwxyz\n",
         );
 }
 
@@ -639,9 +639,9 @@ fn gnu_write_fast_read_error() {
     std::fs::set_permissions(f.path(), perms).unwrap();
 }
 
-// -- Numbering continues across files --
+// -- Numbering resets for each file --
 #[test]
-fn gnu_numbering_continues_across_files() {
+fn numbering_resets_for_each_file() {
     let f1 = temp_file("a\nb\n");
     let f2 = temp_file("c\nd\n");
     lat()
@@ -650,7 +650,7 @@ fn gnu_numbering_continues_across_files() {
         .arg(f2.path())
         .assert()
         .success()
-        .stdout("     1\ta\n     2\tb\n     3\tc\n     4\td\n");
+        .stdout("     1\ta\n     2\tb\n     1\tc\n     2\td\n");
 }
 
 // -- File not found error doesn't prevent other files --
@@ -957,10 +957,11 @@ fn show_filename_default_separator() {
         .arg(f.path())
         .assert()
         .success()
-        // Default template centers the filename inside a single rule line.
+        // Default template uses a fixed left prefix and expanding right-side rule.
         .stdout(predicate::str::starts_with("\n"))
-        .stdout(predicate::str::contains(format!(" {path_str} (1/1) ")))
-        .stdout(predicate::str::contains(format!("─ {path_str} (1/1) ─")))
+        .stdout(predicate::str::contains(format!(
+            "\n─── {path_str} (1 shown / 1 total) ─"
+        )))
         .stdout(predicate::str::contains("\nhi\n"))
         .stdout(predicate::str::contains("─"))
         .stdout(predicate::str::contains(path_str))

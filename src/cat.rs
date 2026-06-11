@@ -138,8 +138,9 @@ impl OutputState {
         }
     }
 
-    /// Reset per-file state (`file_line` counter), keep cross-file state (`line_number` etc.)
+    /// Reset per-file state so displayed line numbers are file-local.
     pub fn new_file(&mut self) {
+        self.line_number = LineNumber::new();
         self.file_line = 0;
         self.skipping_line = false;
     }

@@ -462,7 +462,7 @@ fn parse_placeholder(
     }
 }
 
-pub const DEFAULT_SEPARATOR: &str = "\\R{-2*─} {} ({#C}/{#T}) {-2*─}\\R";
+pub const DEFAULT_SEPARATOR: &str = "\\R─── {} ({#C} shown / {#T} total) {-2*─}\\R";
 
 #[cfg(test)]
 mod tests {
@@ -647,7 +647,7 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], ""); // leading \R
-        assert_eq!(lines[1], "── foo.txt (42/42) ──");
+        assert_eq!(lines[1], "─── foo.txt (42 shown / 42 total) ──");
         assert_eq!(lines[2], ""); // trailing \R
     }
 
