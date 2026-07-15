@@ -127,7 +127,7 @@ Escapes behave differently at the top level vs inside placeholders:
 ## Default separator
 
 ```
-\R─── {} ({#C} shown / {#T} total) {-2*─}\R
+\R─── {} ({#C} shown / {#T} total) {-3*─}\R
 ```
 
 Renders as:

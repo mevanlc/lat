@@ -44,7 +44,7 @@ PER-FILE RANGES (-R):
   (e.g. -@1:10 or @1:10).
 
 SEPARATOR TEMPLATES:
-  The default template is: \\R─── {} ({#C} shown / {#T} total) {-2*─}\\R
+  The default template is: \\R─── {} ({#C} shown / {#T} total) {-3*─}\\R
   (blank line, fixed separator prefix, filename with line counts, expanding rule)
 
   Path placeholders:

@@ -269,11 +269,7 @@ impl Template {
                     if let Some((fill_str, min_reps)) = fill {
                         if !fill_str.is_empty() {
                             let fill_char_width = UnicodeWidthStr::width(*fill_str);
-                            let dynamic_reps = if fill_char_width > 0 {
-                                per_fill / fill_char_width
-                            } else {
-                                0
-                            };
+                            let dynamic_reps = per_fill.checked_div(fill_char_width).unwrap_or(0);
                             for _ in 0..dynamic_reps.max(*min_reps) {
                                 out.push_str(fill_str);
                             }
@@ -462,7 +458,7 @@ fn parse_placeholder(
     }
 }
 
-pub const DEFAULT_SEPARATOR: &str = "\\R─── {} ({#C} shown / {#T} total) {-2*─}\\R";
+pub const DEFAULT_SEPARATOR: &str = "\\R─── {} ({#C} shown / {#T} total) {-3*─}\\R";
 
 #[cfg(test)]
 mod tests {
@@ -647,7 +643,7 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], ""); // leading \R
-        assert_eq!(lines[1], "─── foo.txt (42 shown / 42 total) ──");
+        assert_eq!(lines[1], "─── foo.txt (42 shown / 42 total) ───");
         assert_eq!(lines[2], ""); // trailing \R
     }
 
