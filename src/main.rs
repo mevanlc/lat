@@ -4,13 +4,21 @@ mod line_range;
 mod template;
 
 use cat::{NumberingMode, OutputOptions};
-use clap::{ArgAction, CommandFactory, Parser};
+use clap::{ArgAction, CommandFactory, Parser, ValueEnum};
 use line_range::{LineRange, RangeSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use template::Template;
 
 const STDIN_AT_RANGE_ARG_PREFIX: &str = "\x1Flat-stdin-at-range:";
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ErrorMode {
+    /// Report unreadable inputs as separator banners in the output
+    Banner,
+    /// Report unreadable inputs on standard error, like cat
+    Stderr,
+}
 
 #[derive(Parser)]
 #[command(
@@ -46,15 +54,24 @@ LINE RANGES:
 
 PER-FILE RANGES (-R):
   With -R, append @RANGE to any file argument:
-    file.txt@5        Line 5 only
-    file.txt@1:10     Lines 1-10
-    file.txt@:20      First 20 lines
-    file.txt@10:      Line 10 to end
-    file.txt@-5:      Last 5 lines
+    file.txt@5             Line 5 only
+    file.txt@1:10          Lines 1-10
+    file.txt@:20           First 20 lines
+    file.txt@10:           Line 10 to end
+    file.txt@-5:           Last 5 lines
+    file.txt@1:10@50:60    Both ranges (stack any number of @RANGE)
 
+  Stacked ranges are shown in file order, merged where they overlap.
   Files without @ are shown in full. The same file can appear multiple
   times with different ranges. Use -@RANGE (or @RANGE) to filter stdin
-  (e.g. -@1:10 or @1:10).
+  (e.g. -@1:10, @1:10, or @1:10@50:60).
+
+ERRORS:
+  In lat mode, an input that cannot be read (missing file, permission
+  denied, ...) is reported as an error banner in the file's position in
+  the output, and lat still exits non-zero. Use --errors=stderr (or -C)
+  for cat-style reporting on standard error. Mid-read and usage errors
+  always go to stderr.
 
 SEPARATOR TEMPLATES:
   The default template is: \\R─── {} ({#C} shown / {#T} total) {-3*─}\\R
@@ -92,7 +109,8 @@ struct Args {
         short = 'C',
         long = "cat",
         long_help = "By default, lat implicitly enables -R (per-file @RANGE syntax), \
-            -F (filename separators), -D (directory listing), and -n (line numbering). \
+            -F (filename separators), -D (directory listing), and -n (line numbering), \
+            and reports unreadable inputs as error banners (see --errors). \
             Use -C to disable these defaults; each can still be re-enabled explicitly \
             (e.g. -C -n for plain cat with line numbers)."
     )]
@@ -117,6 +135,7 @@ struct Args {
         conflicts_with = "line_ranges",
         long_help = "Enable FILE@RANGE syntax in file arguments for per-file line ranges \
             (e.g. file.txt@1:10, or file.txt@-5: for the last 5 lines). \
+            Ranges can be stacked: file.txt@1:10@50:60 shows both ranges. \
             Files without @RANGE are shown in full. \
             Use -@RANGE (or @RANGE) to filter stdin (e.g. -@1:10 or @1:10). \
             Cannot be combined with -r."
@@ -162,6 +181,23 @@ struct Args {
             string from the command line."
     )]
     absolute_paths: bool,
+
+    /// Where to report unreadable-input errors
+    #[arg(
+        long = "errors",
+        value_name = "MODE",
+        value_enum,
+        long_help = "Where to report errors for inputs that cannot be read \
+            (missing files, permission denied, and similar). 'banner' prints \
+            the error as a separator banner on stdout, in the file's position \
+            in the output; 'stderr' prints errors to standard error after all \
+            output, like cat. The default is banner in lat mode and stderr \
+            with -C. banner requires separators; when separators are disabled, \
+            errors fall back to stderr. The exit status is non-zero either \
+            way. Errors that occur mid-read, and usage errors, always go to \
+            stderr."
+    )]
+    errors: Option<ErrorMode>,
 
     /// Replace OS path separator in placeholders
     #[arg(
@@ -245,7 +281,13 @@ struct Args {
     _ignored_u: bool,
 }
 
-/// Parse a file argument with optional @RANGE suffix (used with -R).
+/// Parse one or more @-separated ranges (e.g. "1:10" or "1:10@50:60").
+fn parse_stacked_ranges(s: &str) -> Result<Vec<LineRange>, error::LatError> {
+    s.split('@').map(LineRange::parse).collect()
+}
+
+/// Parse a file argument with optional stacked @RANGE suffixes (used with
+/// -R), e.g. file@1:10 or file@1:10@50:60.
 fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String> {
     // Stdin: bare "-" or -@RANGE / @RANGE
     if arg == "-" {
@@ -255,8 +297,9 @@ fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String>
         .strip_prefix("-@")
         .or_else(|| arg.strip_prefix(STDIN_AT_RANGE_ARG_PREFIX))
     {
-        let range = LineRange::parse(range_part).map_err(|e| format!("-@{range_part}: {e}"))?;
-        return Ok((PathBuf::from("-"), Some(RangeSet::new(vec![range]))));
+        let ranges =
+            parse_stacked_ranges(range_part).map_err(|e| format!("-@{range_part}: {e}"))?;
+        return Ok((PathBuf::from("-"), Some(RangeSet::new(ranges))));
     }
 
     // If the full string exists as a file on disk, treat as literal filename
@@ -265,18 +308,26 @@ fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String>
         return Ok((full_path, None));
     }
 
-    // Try splitting at last @
-    if let Some(at_pos) = arg.rfind('@') {
-        let path_part = &arg[..at_pos];
-        let range_part = &arg[at_pos + 1..];
-
-        if let Ok(range) = LineRange::parse(range_part) {
-            return Ok((PathBuf::from(path_part), Some(RangeSet::new(vec![range]))));
+    // Strip @RANGE suffixes from the right, stopping early if the remaining
+    // string exists on disk (so filenames containing @ still win).
+    let mut rest = arg;
+    let mut ranges: Vec<LineRange> = Vec::new();
+    while let Some(at_pos) = rest.rfind('@') {
+        let Ok(range) = LineRange::parse(&rest[at_pos + 1..]) else {
+            break;
+        };
+        ranges.push(range);
+        rest = &rest[..at_pos];
+        if std::path::Path::new(rest).exists() {
+            break;
         }
     }
 
-    // No @ or unparseable range: treat as literal filename
-    Ok((PathBuf::from(arg), None))
+    if ranges.is_empty() {
+        // No @ or unparseable range: treat as literal filename
+        return Ok((PathBuf::from(arg), None));
+    }
+    Ok((PathBuf::from(rest), Some(RangeSet::new(ranges))))
 }
 
 fn preprocess_stdin_at_range_args<I>(args: I) -> Vec<OsString>
@@ -290,7 +341,7 @@ where
                 && let Some(s) = arg.as_os_str().to_str()
                 && let Some(range_part) = s.strip_prefix("-@").or_else(|| {
                     let range_part = s.strip_prefix("@")?;
-                    LineRange::parse(range_part).ok().map(|_| range_part)
+                    parse_stacked_ranges(range_part).ok().map(|_| range_part)
                 })
             {
                 return OsString::from(format!("{STDIN_AT_RANGE_ARG_PREFIX}{range_part}"));
@@ -322,7 +373,10 @@ fn short_takes_value(short: char) -> bool {
 }
 
 fn long_takes_value(long: &str) -> bool {
-    matches!(long, "line-range" | "separator" | "path-separator")
+    matches!(
+        long,
+        "line-range" | "separator" | "path-separator" | "errors"
+    )
 }
 
 fn find_arg<'a>(cmd: &'a clap::Command, flag: &SeenFlag) -> Option<&'a clap::Arg> {
@@ -607,19 +661,30 @@ fn main() {
         .or_else(|| std::env::var("COLUMNS").ok().and_then(|s| s.parse().ok()))
         .unwrap_or(80);
 
-    let errors = cat::cat_files(
+    // Error banners are a lat-mode default; -C opts into cat-conformant
+    // stderr reporting. Either default can be overridden with --errors,
+    // but banners need separators to live in.
+    let error_mode = args.errors.unwrap_or(if implicit_lat {
+        ErrorMode::Banner
+    } else {
+        ErrorMode::Stderr
+    });
+    let inline_errors = error_mode == ErrorMode::Banner && separator_template.is_some();
+
+    let outcome = cat::cat_files(
         &files_with_ranges,
         &options,
         separator_template.as_ref(),
         args.absolute_paths,
         args.path_separator.as_deref(),
         Some(terminal_width),
+        inline_errors,
     );
 
-    if !errors.is_empty() {
-        for e in &errors {
-            eprintln!("lat: {e}");
-        }
-        std::process::exit(errors.len().min(125) as i32);
+    for e in &outcome.stderr_errors {
+        eprintln!("lat: {e}");
+    }
+    if outcome.error_count > 0 {
+        std::process::exit(outcome.error_count.min(125) as i32);
     }
 }

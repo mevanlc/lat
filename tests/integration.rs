@@ -1724,6 +1724,127 @@ fn at_range_negative_stdin_separator_knows_total() {
 }
 
 #[test]
+fn at_range_stacked_ranges() {
+    let f = temp_file("a\nb\nc\nd\ne\nf\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@1:2@4:5"))
+        .assert()
+        .success()
+        .stdout("a\nb\nd\ne\n");
+}
+
+#[test]
+fn at_range_stacked_out_of_order_outputs_ascending() {
+    let f = temp_file("a\nb\nc\nd\ne\nf\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@4:5@1:2"))
+        .assert()
+        .success()
+        .stdout("a\nb\nd\ne\n");
+}
+
+#[test]
+fn at_range_stacked_overlapping_merge() {
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@1:3@2:4"))
+        .assert()
+        .success()
+        .stdout("a\nb\nc\nd\n");
+}
+
+#[test]
+fn at_range_stacked_with_negative() {
+    let f = temp_file("a\nb\nc\nd\ne\nf\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@1:2@-1"))
+        .assert()
+        .success()
+        .stdout("a\nb\nf\n");
+}
+
+#[test]
+fn at_range_stacked_many() {
+    let f = temp_file("a\nb\nc\nd\ne\nf\ng\nh\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@1@3@5@7:8"))
+        .assert()
+        .success()
+        .stdout("a\nc\ne\ng\nh\n");
+}
+
+#[test]
+fn at_range_stacked_stdin() {
+    lat()
+        .arg("-R")
+        .arg("-@1:2@4:")
+        .write_stdin("a\nb\nc\nd\ne\n")
+        .assert()
+        .success()
+        .stdout("a\nb\nd\ne\n");
+}
+
+#[test]
+fn at_range_stacked_stdin_bare() {
+    lat()
+        .arg("@2@4:5")
+        .write_stdin("a\nb\nc\nd\ne\n")
+        .assert()
+        .success()
+        .stdout("b\nd\ne\n");
+}
+
+#[test]
+fn at_range_stacked_separator_counts() {
+    let f = temp_file("a\nb\nc\nd\ne\nf\n");
+    let path = f.path().to_str().unwrap();
+    lat_default()
+        .arg(format!("{path}@1:2@4:5"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("(4 shown / 6 total)"));
+}
+
+#[test]
+fn at_range_stacked_literal_filename_stops_stripping() {
+    // A file literally named "file@2" plus a stacked range: stripping stops
+    // once the remaining string exists on disk
+    let dir = tempfile::tempdir().unwrap();
+    let weird_name = dir.path().join("file@2");
+    std::fs::write(&weird_name, "x\ny\nz\n").unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{}@1:2", weird_name.display()))
+        .assert()
+        .success()
+        .stdout("x\ny\n");
+}
+
+#[test]
+fn at_range_stacked_unparseable_tail_treated_as_filename() {
+    // Rightmost segment fails to parse → whole arg is a (missing) filename
+    lat()
+        .arg("-R")
+        .arg("/nonexistent@1:2@banana")
+        .assert()
+        .failure()
+        .stderr(
+            predicate::str::contains("No such file")
+                .or(predicate::str::contains("cannot find the file specified")),
+        );
+}
+
+#[test]
 fn at_range_stdin_preserves_order() {
     let f1 = temp_file("file1\n");
     let f2 = temp_file("file2\n");
@@ -1935,6 +2056,131 @@ fn dir_mode_at_range_ignored() {
         .assert()
         .success()
         .stdout("a.txt\nb.txt\n");
+}
+
+// --- Error reporting (--errors) ---
+
+#[test]
+fn error_banner_default_in_lat_mode() {
+    lat_default()
+        .arg("/nonexistent_file_abc123")
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("error:"))
+        .stdout(
+            predicate::str::contains("No such file")
+                .or(predicate::str::contains("cannot find the file specified")),
+        )
+        .stdout(predicate::str::contains("/nonexistent_file_abc123"))
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
+fn error_banner_appears_in_position() {
+    let f1 = temp_file("first-content\n");
+    let f2 = temp_file("second-content\n");
+    let assert = lat_default()
+        .arg(f1.path())
+        .arg("/nonexistent_between_xyz")
+        .arg(f2.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::is_empty());
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).to_string();
+    let first = stdout.find("first-content").unwrap();
+    let error = stdout.find("error:").unwrap();
+    let second = stdout.find("second-content").unwrap();
+    assert!(
+        first < error && error < second,
+        "error banner not between files:\n{stdout}"
+    );
+}
+
+#[test]
+fn error_banner_exit_code_counts_errors() {
+    lat_default()
+        .arg("/nonexistent_one")
+        .arg("/nonexistent_two")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
+fn errors_stderr_opt_out_in_lat_mode() {
+    lat_default()
+        .arg("--errors=stderr")
+        .arg("/nonexistent_file_abc123")
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(
+            predicate::str::contains("No such file")
+                .or(predicate::str::contains("cannot find the file specified")),
+        );
+}
+
+#[test]
+fn errors_stderr_default_with_cat_mode_separators() {
+    // -C is conformant even when separators are re-enabled with -F
+    lat()
+        .arg("-F")
+        .arg("/nonexistent_file_abc123")
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(
+            predicate::str::contains("No such file")
+                .or(predicate::str::contains("cannot find the file specified")),
+        );
+}
+
+#[test]
+fn errors_banner_opt_in_with_cat_mode_separators() {
+    lat()
+        .args(["-F", "--errors=banner"])
+        .arg("/nonexistent_file_abc123")
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("error:"))
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
+fn errors_banner_without_separators_falls_back_to_stderr() {
+    // -C --errors=banner: no separators exist, so errors go to stderr
+    lat()
+        .arg("--errors=banner")
+        .arg("/nonexistent_file_abc123")
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(
+            predicate::str::contains("No such file")
+                .or(predicate::str::contains("cannot find the file specified")),
+        );
+}
+
+#[test]
+fn error_banner_directory_without_dir_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    lat()
+        .args(["-F", "--errors=banner"])
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("Is a directory"))
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
+fn error_banner_missing_file_with_negative_range() {
+    lat_default()
+        .arg("/nonexistent_file_abc123@-5:")
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("error:"))
+        .stderr(predicate::str::is_empty());
 }
 
 // --- Multiple errors continue processing ---

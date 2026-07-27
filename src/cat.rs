@@ -174,7 +174,39 @@ fn get_input_type(path: &Path) -> io::Result<InputType> {
     }
 }
 
-pub fn cat_path(
+/// An input that has been probed and opened, but not yet read.
+enum Input {
+    Stdin,
+    Dir,
+    File(File),
+}
+
+/// Probe and open an input before any output for it is produced, so read
+/// errors can be reported in the file's place in the output. On error,
+/// returns the bare message (no path prefix).
+fn open_input(path: &Path, options: &OutputOptions) -> Result<Input, String> {
+    match get_input_type(path) {
+        Ok(InputType::StdIn) => Ok(Input::Stdin),
+        Ok(InputType::Directory) => {
+            if options.list_dirs {
+                Ok(Input::Dir)
+            } else {
+                Err("Is a directory".into())
+            }
+        }
+        #[cfg(unix)]
+        Ok(InputType::Socket) => Err("No such device or address".into()),
+        Ok(InputType::File) => match File::open(path) {
+            Ok(f) => Ok(Input::File(f)),
+            Err(e) => Err(e.to_string()),
+        },
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Stream a successfully opened input to the writer.
+fn cat_input(
+    input: Input,
     path: &Path,
     options: &OutputOptions,
     state: &mut OutputState,
@@ -182,28 +214,39 @@ pub fn cat_path(
     writer: &mut impl Write,
 ) -> Result<(), String> {
     state.new_file();
-    let result = match get_input_type(path) {
-        Ok(InputType::StdIn) => {
+    let result = match input {
+        Input::Stdin => {
             let stdin = io::stdin();
             cat_reader(stdin.lock(), options, state, ranges, false, writer)
         }
-        Ok(InputType::Directory) => {
-            if options.list_dirs {
-                return list_directory(path, writer);
-            }
-            return Err(format!("{}: Is a directory", path.display()));
-        }
-        #[cfg(unix)]
-        Ok(InputType::Socket) => {
-            return Err(format!("{}: No such device or address", path.display()));
-        }
-        Ok(InputType::File) => match File::open(path) {
-            Ok(f) => cat_reader(f, options, state, ranges, false, writer),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
-        },
-        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Input::Dir => return list_directory(path, writer),
+        Input::File(f) => cat_reader(f, options, state, ranges, false, writer),
     };
     result.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Render the in-band error banner for `msg`, or None when inline reporting
+/// is disabled (the caller reports on stderr instead).
+fn error_banner(
+    inline: bool,
+    msg: &str,
+    display_path: &Path,
+    absolute_paths: bool,
+    path_separator: Option<&str>,
+    terminal_width: Option<usize>,
+) -> Option<String> {
+    if !inline {
+        return None;
+    }
+    let tmpl = crate::template::Template::parse(&crate::template::error_separator(msg)).ok()?;
+    Some(tmpl.render(
+        display_path,
+        absolute_paths,
+        path_separator,
+        terminal_width,
+        None,
+        None,
+    ))
 }
 
 /// Get the ls -F style suffix for a file type.
@@ -574,7 +617,17 @@ fn count_lines(path: &Path) -> io::Result<usize> {
     Ok(count)
 }
 
-/// Run cat on all files, writing to stdout. Returns error strings.
+/// Result of a cat_files run: how many inputs failed (for the exit code)
+/// and the error messages that still need to be printed to stderr (errors
+/// already reported in-band as banners are counted but not included).
+pub struct CatOutcome {
+    pub error_count: usize,
+    pub stderr_errors: Vec<String>,
+}
+
+/// Run cat on all files, writing to stdout. With `inline_errors`, inputs
+/// that cannot be opened are reported as an error banner in the file's
+/// place in the output instead of on stderr.
 pub fn cat_files(
     files: &[(std::path::PathBuf, Option<RangeSet>)],
     options: &OutputOptions,
@@ -582,16 +635,44 @@ pub fn cat_files(
     absolute_paths: bool,
     path_separator: Option<&str>,
     terminal_width: Option<usize>,
-) -> Vec<String> {
+    inline_errors: bool,
+) -> CatOutcome {
     let stdout = io::stdout();
     let mut writer = BufWriter::with_capacity(32 * 1024, stdout.lock());
     let mut state = OutputState::new();
-    let mut errors = Vec::new();
+    let mut error_count = 0usize;
+    let mut stderr_errors: Vec<String> = Vec::new();
     let needs_lines = separator.is_some_and(|t| t.has_line_placeholders());
 
     for (path, ranges) in files {
         let is_stdin = path == Path::new("-");
-        let is_dir = !is_stdin && path.is_dir();
+        let display_path = if is_stdin {
+            Path::new("<stdin>")
+        } else {
+            path.as_path()
+        };
+
+        // Probe/open the input before any output for it is produced, so
+        // open errors can take the file's place in the output.
+        let input = match open_input(path, options) {
+            Ok(input) => input,
+            Err(msg) => {
+                error_count += 1;
+                match error_banner(
+                    inline_errors,
+                    &msg,
+                    display_path,
+                    absolute_paths,
+                    path_separator,
+                    terminal_width,
+                ) {
+                    Some(banner) if writer.write_all(banner.as_bytes()).is_ok() => {}
+                    _ => stderr_errors.push(format!("{}: {msg}", path.display())),
+                }
+                continue;
+            }
+        };
+        let is_dir = matches!(input, Input::Dir);
 
         // Resolve from-end (negative) range bounds against the file's total
         // line count. Stdin must be buffered fully to know where the end is.
@@ -602,22 +683,35 @@ pub fn cat_files(
             && rs.has_relative()
             && !is_dir
         {
-            let total = if is_stdin {
+            let total_result = if is_stdin {
                 let mut buf = Vec::new();
-                if let Err(e) = io::stdin().lock().read_to_end(&mut buf) {
-                    errors.push(format!("-: {e}"));
-                    continue;
-                }
-                let total = count_lines_bytes(&buf);
-                stdin_data = Some(buf);
-                total
-            } else {
-                match count_lines(path) {
-                    Ok(total) => total,
-                    Err(e) => {
-                        errors.push(format!("{}: {e}", path.display()));
-                        continue;
+                match io::stdin().lock().read_to_end(&mut buf) {
+                    Ok(_) => {
+                        let total = count_lines_bytes(&buf);
+                        stdin_data = Some(buf);
+                        Ok(total)
                     }
+                    Err(e) => Err(e.to_string()),
+                }
+            } else {
+                count_lines(path).map_err(|e| e.to_string())
+            };
+            let total = match total_result {
+                Ok(total) => total,
+                Err(msg) => {
+                    error_count += 1;
+                    match error_banner(
+                        inline_errors,
+                        &msg,
+                        display_path,
+                        absolute_paths,
+                        path_separator,
+                        terminal_width,
+                    ) {
+                        Some(banner) if writer.write_all(banner.as_bytes()).is_ok() => {}
+                        _ => stderr_errors.push(format!("{}: {msg}", path.display())),
+                    }
+                    continue;
                 }
             };
             known_total = Some(total);
@@ -625,70 +719,65 @@ pub fn cat_files(
         }
         let ranges = resolved.as_ref().or(ranges.as_ref());
 
-        // Render separator before file content (skip for non-existent files)
+        // Render separator before file content (the probe above succeeded,
+        // so the input is known to be readable)
         if let Some(tmpl) = separator {
-            if is_stdin || path.exists() {
-                let display_path = if is_stdin {
-                    Path::new("<stdin>")
-                } else {
-                    path.as_path()
-                };
-                let suffix = if is_dir { Some("/") } else { None };
+            let suffix = if is_dir { Some("/") } else { None };
 
-                let line_info = if needs_lines {
-                    use crate::template::LineInfo;
-                    let total_lines = if known_total.is_some() {
-                        known_total
-                    } else if !is_stdin && !is_dir {
-                        count_lines(path).ok()
-                    } else {
-                        None
-                    };
-                    let (rb, re, rc) = if let Some(rs) = ranges {
-                        let count = rs.line_count(total_lines);
-                        let (begin, end) = match total_lines {
-                            Some(t) => rs.effective_begin_end(t),
-                            None => {
-                                let raw_begin = rs.first_start();
-                                let raw_end = rs.last_end();
-                                let end = if raw_end == usize::MAX {
-                                    None
-                                } else {
-                                    Some(raw_end)
-                                };
-                                (Some(raw_begin), end)
-                            }
-                        };
-                        (begin, end, count)
-                    } else {
-                        match total_lines {
-                            Some(0) => (None, None, Some(0)),
-                            Some(t) => (Some(1), Some(t), Some(t)),
-                            None => (None, None, None),
-                        }
-                    };
-                    Some(LineInfo {
-                        range_begin: rb,
-                        range_end: re,
-                        range_count: rc,
-                        total_lines,
-                    })
+            let line_info = if needs_lines {
+                use crate::template::LineInfo;
+                let total_lines = if known_total.is_some() {
+                    known_total
+                } else if !is_stdin && !is_dir {
+                    count_lines(path).ok()
                 } else {
                     None
                 };
+                let (rb, re, rc) = if let Some(rs) = ranges {
+                    let count = rs.line_count(total_lines);
+                    let (begin, end) = match total_lines {
+                        Some(t) => rs.effective_begin_end(t),
+                        None => {
+                            let raw_begin = rs.first_start();
+                            let raw_end = rs.last_end();
+                            let end = if raw_end == usize::MAX {
+                                None
+                            } else {
+                                Some(raw_end)
+                            };
+                            (Some(raw_begin), end)
+                        }
+                    };
+                    (begin, end, count)
+                } else {
+                    match total_lines {
+                        Some(0) => (None, None, Some(0)),
+                        Some(t) => (Some(1), Some(t), Some(t)),
+                        None => (None, None, None),
+                    }
+                };
+                Some(LineInfo {
+                    range_begin: rb,
+                    range_end: re,
+                    range_count: rc,
+                    total_lines,
+                })
+            } else {
+                None
+            };
 
-                let rendered = tmpl.render(
-                    display_path,
-                    absolute_paths,
-                    path_separator,
-                    terminal_width,
-                    suffix,
-                    line_info.as_ref(),
-                );
-                if let Err(e) = writer.write_all(rendered.as_bytes()) {
-                    errors.push(format!("{e}"));
-                    continue;
-                }
+            let rendered = tmpl.render(
+                display_path,
+                absolute_paths,
+                path_separator,
+                terminal_width,
+                suffix,
+                line_info.as_ref(),
+            );
+            if let Err(e) = writer.write_all(rendered.as_bytes()) {
+                error_count += 1;
+                stderr_errors.push(format!("{e}"));
+                continue;
             }
         }
 
@@ -698,10 +787,13 @@ pub fn cat_files(
             cat_reader(data, options, &mut state, ranges, false, &mut writer)
                 .map_err(|e| format!("-: {e}"))
         } else {
-            cat_path(path, options, &mut state, ranges, &mut writer)
+            cat_input(input, path, options, &mut state, ranges, &mut writer)
         };
         if let Err(msg) = result {
-            errors.push(msg);
+            // Mid-read errors always go to stderr: the file's separator (or
+            // partial content) has already been written.
+            error_count += 1;
+            stderr_errors.push(msg);
         }
     }
 
@@ -710,5 +802,8 @@ pub fn cat_files(
     }
     let _ = writer.flush();
 
-    errors
+    CatOutcome {
+        error_count,
+        stderr_errors,
+    }
 }

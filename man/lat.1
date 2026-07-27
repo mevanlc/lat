@@ -89,6 +89,9 @@ syntax in file arguments for per-file line ranges
 or
 .B file.txt@\-5:
 for the last 5 lines).
+Ranges can be stacked:
+.B file.txt@1:10@50:60
+shows both ranges, in file order, merged where they overlap.
 Files without
 .B @RANGE
 are shown in full.
@@ -148,6 +151,27 @@ Use absolute paths when rendering filename placeholders in a separator template.
 .BR \-\-path\-separator " " \fISTRING\fR
 Replace the OS path separator in filename placeholders with
 .IR STRING .
+.TP
+.BR \-\-errors " " \fIMODE\fR
+Where to report errors for inputs that cannot be read
+(missing files, permission denied, and similar).
+.B banner
+prints the error as a separator banner on standard output,
+in the file's position in the output;
+.B stderr
+prints errors to standard error after all output, like
+.BR cat (1).
+The default is
+.B banner
+in lat mode and
+.B stderr
+with
+.BR \-C .
+.B banner
+requires separators; when separators are disabled, errors fall back to
+standard error.
+The exit status is non-zero either way.
+Errors that occur mid-read, and usage errors, always go to standard error.
 .TP
 .BR \-\-help
 Show help and exit.
@@ -304,6 +328,12 @@ Show the last 20 lines of a build log (like
 lat build.log@\-20:
 .fi
 .PP
+Show several ranges of one file in a single pass:
+.IP
+.nf
+lat src/main.rs@1:40@200:260@\-30:
+.fi
+.PP
 Print a header before each file using only the basename:
 .IP
 .nf
@@ -318,7 +348,9 @@ lat \-B \-\-path\-separator :: \-S "{//}\\en" path/to/file.txt
 .SH EXIT STATUS
 .B lat
 exits 0 if all input files were processed successfully.
-If any file could not be read or processed, it prints an error message and
-exits with a non-zero status.
+If any file could not be read or processed, it reports the error (see
+.BR \-\-errors )
+and exits with a non-zero status equal to the number of failed inputs
+(capped at 125).
 .SH SEE ALSO
 .BR cat (1)

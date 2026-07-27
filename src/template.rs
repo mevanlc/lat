@@ -460,9 +460,25 @@ fn parse_placeholder(
 
 pub const DEFAULT_SEPARATOR: &str = "\\R─── {} ({#C} shown / {#T} total) {-3*─}\\R";
 
+/// Template text for an in-band error banner: like DEFAULT_SEPARATOR but
+/// with the error message in place of the line counts. The message is
+/// escaped so it cannot be interpreted as template syntax.
+pub fn error_separator(msg: &str) -> String {
+    let escaped = msg.replace('\\', "\\\\").replace('{', "\\{");
+    format!("\\R─── {{}} (error: {escaped}) {{-3*─}}\\R")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn error_separator_escapes_template_syntax() {
+        let t = Template::parse(&error_separator("weird {msg} with \\ backslash")).unwrap();
+        let out = t.render(Path::new("f.txt"), false, None, Some(60), None, None);
+        assert!(out.contains("error: weird {msg} with \\ backslash"));
+        assert!(out.contains("f.txt"));
+    }
 
     #[test]
     fn parse_literal_only() {
