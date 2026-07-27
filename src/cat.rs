@@ -539,6 +539,15 @@ fn write_nonprint_to_end(in_buf: &[u8], writer: &mut impl Write, tab: &[u8]) -> 
     Ok(count)
 }
 
+/// Count lines in a byte slice (the final partial line counts).
+fn count_lines_bytes(data: &[u8]) -> usize {
+    let mut count = memchr::memchr_iter(b'\n', data).count();
+    if data.last().is_some_and(|&b| b != b'\n') {
+        count += 1;
+    }
+    count
+}
+
 /// Count the number of lines in a file (like wc -l but counts the final
 /// partial line too). Uses memchr for speed.
 fn count_lines(path: &Path) -> io::Result<usize> {
@@ -582,6 +591,39 @@ pub fn cat_files(
 
     for (path, ranges) in files {
         let is_stdin = path == Path::new("-");
+        let is_dir = !is_stdin && path.is_dir();
+
+        // Resolve from-end (negative) range bounds against the file's total
+        // line count. Stdin must be buffered fully to know where the end is.
+        let mut stdin_data: Option<Vec<u8>> = None;
+        let mut known_total: Option<usize> = None;
+        let mut resolved: Option<RangeSet> = None;
+        if let Some(rs) = ranges
+            && rs.has_relative()
+            && !is_dir
+        {
+            let total = if is_stdin {
+                let mut buf = Vec::new();
+                if let Err(e) = io::stdin().lock().read_to_end(&mut buf) {
+                    errors.push(format!("-: {e}"));
+                    continue;
+                }
+                let total = count_lines_bytes(&buf);
+                stdin_data = Some(buf);
+                total
+            } else {
+                match count_lines(path) {
+                    Ok(total) => total,
+                    Err(e) => {
+                        errors.push(format!("{}: {e}", path.display()));
+                        continue;
+                    }
+                }
+            };
+            known_total = Some(total);
+            resolved = Some(rs.resolve(total));
+        }
+        let ranges = resolved.as_ref().or(ranges.as_ref());
 
         // Render separator before file content (skip for non-existent files)
         if let Some(tmpl) = separator {
@@ -591,11 +633,13 @@ pub fn cat_files(
                 } else {
                     path.as_path()
                 };
-                let suffix = if path.is_dir() { Some("/") } else { None };
+                let suffix = if is_dir { Some("/") } else { None };
 
                 let line_info = if needs_lines {
                     use crate::template::LineInfo;
-                    let total_lines = if !is_stdin && !path.is_dir() {
+                    let total_lines = if known_total.is_some() {
+                        known_total
+                    } else if !is_stdin && !is_dir {
                         count_lines(path).ok()
                     } else {
                         None
@@ -648,7 +692,15 @@ pub fn cat_files(
             }
         }
 
-        if let Err(msg) = cat_path(path, options, &mut state, ranges.as_ref(), &mut writer) {
+        let result = if let Some(data) = stdin_data.as_deref() {
+            // Stdin was already buffered to resolve from-end ranges.
+            state.new_file();
+            cat_reader(data, options, &mut state, ranges, false, &mut writer)
+                .map_err(|e| format!("-: {e}"))
+        } else {
+            cat_path(path, options, &mut state, ranges, &mut writer)
+        };
+        if let Err(msg) = result {
             errors.push(msg);
         }
     }

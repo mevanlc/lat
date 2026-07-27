@@ -905,6 +905,161 @@ fn range_entire_file() {
         .stdout("a\nb\nc\n");
 }
 
+// --- Negative (from-end) line ranges ---
+
+#[test]
+fn negative_range_tail() {
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    lat()
+        .args(["-r", "-2:"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("d\ne\n");
+}
+
+#[test]
+fn negative_range_attached_and_equals_forms() {
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    lat()
+        .arg("-r-2:")
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("d\ne\n");
+    lat()
+        .arg("-r=-2:")
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("d\ne\n");
+}
+
+#[test]
+fn negative_range_single_line() {
+    let f = temp_file("a\nb\nc\n");
+    lat()
+        .args(["-r", "-1"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("c\n");
+}
+
+#[test]
+fn negative_range_end_bound() {
+    // :-4 on 5 lines = lines 1 through 2 (4th-from-last)
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    lat()
+        .args(["-r", ":-4"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("a\nb\n");
+}
+
+#[test]
+fn negative_range_mixed_sign() {
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    lat()
+        .args(["-r", "2:-2"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("b\nc\nd\n");
+}
+
+#[test]
+fn negative_range_window() {
+    let f = temp_file("a\nb\nc\nd\ne\nf\n");
+    lat()
+        .args(["-r", "-4:-3"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("c\nd\n");
+}
+
+#[test]
+fn negative_range_start_clamped() {
+    // Like tail -100 on a short file: show everything
+    let f = temp_file("a\nb\nc\n");
+    lat()
+        .args(["-r", "-100:"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("a\nb\nc\n");
+}
+
+#[test]
+fn negative_range_resolves_empty() {
+    let f = temp_file("a\nb\nc\n");
+    lat()
+        .args(["-r", ":-100"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("");
+}
+
+#[test]
+fn negative_range_reversed_error() {
+    let f = temp_file("a\nb\nc\n");
+    lat()
+        .args(["-r", "-2:-3"])
+        .arg(f.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid line range"));
+}
+
+#[test]
+fn negative_range_per_file_resolution() {
+    // A global -r -2: shows the last 2 lines of EACH file
+    let f1 = temp_file("a\nb\nc\nd\ne\n");
+    let f2 = temp_file("x\ny\nz\n");
+    lat()
+        .args(["-n", "-r", "-2:"])
+        .arg(f1.path())
+        .arg(f2.path())
+        .assert()
+        .success()
+        .stdout("     4\td\n     5\te\n     2\ty\n     3\tz\n");
+}
+
+#[test]
+fn negative_range_numbering_matches_file_position() {
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    lat()
+        .args(["-n", "-r", "-2:"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("     4\td\n     5\te\n");
+}
+
+#[test]
+fn negative_range_no_trailing_newline() {
+    let f = temp_file("a\nb\nc");
+    lat()
+        .args(["-r", "-2:"])
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("b\nc");
+}
+
+#[test]
+fn negative_range_missing_file_errors() {
+    lat()
+        .args(["-r", "-2:"])
+        .arg("definitely-not-a-real-file.txt")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("No such file"));
+}
+
 // --- Filename separator ---
 
 #[test]
@@ -1481,6 +1636,91 @@ fn at_range_stdin_with_range_no_dash_default_mode() {
         .assert()
         .success()
         .stdout("b\nc\n");
+}
+
+#[test]
+fn at_range_negative_tail() {
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@-2:"))
+        .assert()
+        .success()
+        .stdout("d\ne\n");
+}
+
+#[test]
+fn at_range_negative_single() {
+    let f = temp_file("a\nb\nc\n");
+    let path = f.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{path}@-1"))
+        .assert()
+        .success()
+        .stdout("c\n");
+}
+
+#[test]
+fn at_range_negative_per_file() {
+    let f1 = temp_file("a\nb\nc\nd\ne\n");
+    let f2 = temp_file("x\ny\nz\n");
+    let p1 = f1.path().to_str().unwrap();
+    let p2 = f2.path().to_str().unwrap();
+    lat()
+        .arg("-R")
+        .arg(format!("{p1}@-1:"))
+        .arg(format!("{p2}@-2:"))
+        .assert()
+        .success()
+        .stdout("e\ny\nz\n");
+}
+
+#[test]
+fn at_range_negative_stdin() {
+    lat()
+        .arg("-R")
+        .arg("-@-2:")
+        .write_stdin("a\nb\nc\nd\ne\n")
+        .assert()
+        .success()
+        .stdout("d\ne\n");
+}
+
+#[test]
+fn at_range_negative_stdin_no_dash() {
+    lat()
+        .arg("-R")
+        .arg("@-2:")
+        .write_stdin("a\nb\nc\nd\ne\n")
+        .assert()
+        .success()
+        .stdout("d\ne\n");
+}
+
+#[test]
+fn at_range_negative_separator_counts() {
+    // Default lat mode: separator shows resolved shown/total counts
+    let f = temp_file("a\nb\nc\nd\ne\n");
+    let path = f.path().to_str().unwrap();
+    lat_default()
+        .arg(format!("{path}@-2:"))
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("(2 shown / 5 total)"))
+        .stdout(predicate::str::contains("     4\td\n     5\te\n"));
+}
+
+#[test]
+fn at_range_negative_stdin_separator_knows_total() {
+    // Buffering stdin to resolve from-end bounds makes {#T} known
+    lat_default()
+        .arg("@-2:")
+        .write_stdin("a\nb\nc\nd\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("(2 shown / 4 total)"));
 }
 
 #[test]

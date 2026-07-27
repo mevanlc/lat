@@ -32,12 +32,25 @@ LINE RANGES:
   Ranges are 1-based and apply independently to each file. With -n or -b,
   displayed line numbers match original file positions (so may be non-contiguous).
 
+  A negative line number counts from the end of the file: -1 is the last
+  line. Examples:
+    -5:        Last 5 lines (like tail -5)
+    :-3        Everything through the 3rd-from-last line
+    20:-20     Line 20 through the 20th-from-last
+    -20:-10    A window near the end
+
+  Negative bounds resolve against each file's total line count; a start
+  before line 1 is clamped (-100: on a 5-line file shows all 5 lines) and
+  a range that resolves empty shows nothing. Reading stdin with a negative
+  bound buffers all input to find the end.
+
 PER-FILE RANGES (-R):
   With -R, append @RANGE to any file argument:
     file.txt@5        Line 5 only
     file.txt@1:10     Lines 1-10
     file.txt@:20      First 20 lines
     file.txt@10:      Line 10 to end
+    file.txt@-5:      Last 5 lines
 
   Files without @ are shown in full. The same file can appear multiple
   times with different ranges. Use -@RANGE (or @RANGE) to filter stdin
@@ -89,7 +102,10 @@ struct Args {
     #[arg(
         short = 'r', long = "line-range", value_name = "RANGE",
         action = ArgAction::Append,
+        allow_hyphen_values = true,
         long_help = "Display only lines within RANGE (e.g. 5, 5:10, :10, 5:). \
+            Negative line numbers count from the end of the file (-1 is the \
+            last line), so -r -5: shows the last 5 lines like tail. \
             May be repeated; lines matching any range are shown."
     )]
     line_ranges: Vec<String>,
@@ -100,7 +116,8 @@ struct Args {
         long = "at-range",
         conflicts_with = "line_ranges",
         long_help = "Enable FILE@RANGE syntax in file arguments for per-file line ranges \
-            (e.g. file.txt@1:10). Files without @RANGE are shown in full. \
+            (e.g. file.txt@1:10, or file.txt@-5: for the last 5 lines). \
+            Files without @RANGE are shown in full. \
             Use -@RANGE (or @RANGE) to filter stdin (e.g. -@1:10 or @1:10). \
             Cannot be combined with -r."
     )]
