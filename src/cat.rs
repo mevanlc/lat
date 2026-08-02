@@ -148,14 +148,32 @@ impl OutputState {
 
 enum InputType {
     Directory,
-    File,
+    File {
+        regular: bool,
+    },
     StdIn,
     #[cfg(unix)]
     Socket,
 }
 
-fn get_input_type(path: &Path) -> io::Result<InputType> {
+fn is_stdin_path(path: &Path) -> bool {
     if path == Path::new("-") {
+        return true;
+    }
+
+    #[cfg(unix)]
+    {
+        path == Path::new("/dev/stdin") || path == Path::new("/dev/fd/0")
+    }
+
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn get_input_type(path: &Path) -> io::Result<InputType> {
+    if is_stdin_path(path) {
         return Ok(InputType::StdIn);
     }
     let md = fs::metadata(path)?;
@@ -170,7 +188,9 @@ fn get_input_type(path: &Path) -> io::Result<InputType> {
                 return Ok(InputType::Socket);
             }
         }
-        Ok(InputType::File)
+        Ok(InputType::File {
+            regular: ft.is_file(),
+        })
     }
 }
 
@@ -178,7 +198,21 @@ fn get_input_type(path: &Path) -> io::Result<InputType> {
 enum Input {
     Stdin,
     Dir,
-    File(File),
+    File { file: File, regular: bool },
+}
+
+impl Input {
+    fn is_dir(&self) -> bool {
+        matches!(self, Self::Dir)
+    }
+
+    fn is_one_shot(&self) -> bool {
+        matches!(self, Self::Stdin | Self::File { regular: false, .. })
+    }
+
+    fn is_regular_file(&self) -> bool {
+        matches!(self, Self::File { regular: true, .. })
+    }
 }
 
 /// Probe and open an input before any output for it is produced, so read
@@ -196,8 +230,8 @@ fn open_input(path: &Path, options: &OutputOptions) -> Result<Input, String> {
         }
         #[cfg(unix)]
         Ok(InputType::Socket) => Err("No such device or address".into()),
-        Ok(InputType::File) => match File::open(path) {
-            Ok(f) => Ok(Input::File(f)),
+        Ok(InputType::File { regular }) => match File::open(path) {
+            Ok(file) => Ok(Input::File { file, regular }),
             Err(e) => Err(e.to_string()),
         },
         Err(e) => Err(e.to_string()),
@@ -220,9 +254,23 @@ fn cat_input(
             cat_reader(stdin.lock(), options, state, ranges, false, writer)
         }
         Input::Dir => return list_directory(path, writer),
-        Input::File(f) => cat_reader(f, options, state, ranges, false, writer),
+        Input::File { file, .. } => cat_reader(file, options, state, ranges, false, writer),
     };
     result.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn read_one_shot_input(input: Input) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    match input {
+        Input::Stdin => {
+            io::stdin().lock().read_to_end(&mut data)?;
+        }
+        Input::File { mut file, .. } => {
+            file.read_to_end(&mut data)?;
+        }
+        Input::Dir => unreachable!("directories are never buffered as one-shot inputs"),
+    }
+    Ok(data)
 }
 
 /// Render the in-band error banner for `msg`, or None when inline reporting
@@ -645,7 +693,7 @@ pub fn cat_files(
     let needs_lines = separator.is_some_and(|t| t.has_line_placeholders());
 
     for (path, ranges) in files {
-        let is_stdin = path == Path::new("-");
+        let is_stdin = is_stdin_path(path);
         let display_path = if is_stdin {
             Path::new("<stdin>")
         } else {
@@ -672,23 +720,26 @@ pub fn cat_files(
                 continue;
             }
         };
-        let is_dir = matches!(input, Input::Dir);
+        let is_dir = input.is_dir();
+        let is_one_shot = input.is_one_shot();
+        let is_regular_file = input.is_regular_file();
+        let mut input = Some(input);
 
-        // Resolve from-end (negative) range bounds against the file's total
-        // line count. Stdin must be buffered fully to know where the end is.
-        let mut stdin_data: Option<Vec<u8>> = None;
+        // Resolve from-end (negative) range bounds against the input's total
+        // line count. One-shot inputs must be buffered once to know where the
+        // end is; reopening them can consume the stream before it is rendered.
+        let mut buffered_data: Option<Vec<u8>> = None;
         let mut known_total: Option<usize> = None;
         let mut resolved: Option<RangeSet> = None;
         if let Some(rs) = ranges
             && rs.has_relative()
             && !is_dir
         {
-            let total_result = if is_stdin {
-                let mut buf = Vec::new();
-                match io::stdin().lock().read_to_end(&mut buf) {
-                    Ok(_) => {
-                        let total = count_lines_bytes(&buf);
-                        stdin_data = Some(buf);
+            let total_result = if is_one_shot {
+                match read_one_shot_input(input.take().expect("input is available")) {
+                    Ok(data) => {
+                        let total = count_lines_bytes(&data);
+                        buffered_data = Some(data);
                         Ok(total)
                     }
                     Err(e) => Err(e.to_string()),
@@ -728,7 +779,7 @@ pub fn cat_files(
                 use crate::template::LineInfo;
                 let total_lines = if known_total.is_some() {
                     known_total
-                } else if !is_stdin && !is_dir {
+                } else if is_regular_file {
                     count_lines(path).ok()
                 } else {
                     None
@@ -781,13 +832,20 @@ pub fn cat_files(
             }
         }
 
-        let result = if let Some(data) = stdin_data.as_deref() {
-            // Stdin was already buffered to resolve from-end ranges.
+        let result = if let Some(data) = buffered_data.as_deref() {
+            // A one-shot input was already buffered to resolve from-end ranges.
             state.new_file();
             cat_reader(data, options, &mut state, ranges, false, &mut writer)
-                .map_err(|e| format!("-: {e}"))
+                .map_err(|e| format!("{}: {e}", path.display()))
         } else {
-            cat_input(input, path, options, &mut state, ranges, &mut writer)
+            cat_input(
+                input.expect("unbuffered input is available"),
+                path,
+                options,
+                &mut state,
+                ranges,
+                &mut writer,
+            )
         };
         if let Err(msg) = result {
             // Mid-read errors always go to stderr: the file's separator (or

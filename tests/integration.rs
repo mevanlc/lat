@@ -31,6 +31,55 @@ fn temp_file_bytes(content: &[u8]) -> NamedTempFile {
     f
 }
 
+#[cfg(unix)]
+fn run_fifo(suffix: &str, content: &str) -> std::process::Output {
+    use std::process::{Command as ProcessCommand, Stdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("input.fifo");
+    assert!(
+        ProcessCommand::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut child = ProcessCommand::new(env!("CARGO_BIN_EXE_lat"))
+        .arg(format!("{}{suffix}", fifo.display()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let writer_path = fifo.clone();
+    let writer_content = content.as_bytes().to_vec();
+    let writer = std::thread::spawn(move || {
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .open(writer_path)
+            .unwrap();
+        output.write_all(&writer_content).unwrap();
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            let result = child.wait_with_output().unwrap();
+            panic!(
+                "lat timed out reading FIFO: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let result = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    result
+}
+
 // The alpha.txt fixture from coreutils
 const ALPHA: &str = "abcde\nfghij\nklmno\npqrst\nuvwxyz\n";
 const NONEWLINE: &str = "text without a trailing newline";
@@ -1636,6 +1685,92 @@ fn at_range_stdin_with_range_no_dash_default_mode() {
         .assert()
         .success()
         .stdout("b\nc\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn at_range_dev_stdin_positive() {
+    lat_default()
+        .arg("/dev/stdin@1:2")
+        .write_stdin("a\nb\nc\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("(2 shown /  total)"))
+        .stdout(predicate::str::contains("     1\ta\n     2\tb\n"));
+}
+
+#[test]
+#[cfg(unix)]
+fn at_range_dev_stdin_open() {
+    lat_default()
+        .arg("/dev/stdin@2:")
+        .write_stdin("a\nb\nc\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("     2\tb\n     3\tc\n"));
+}
+
+#[test]
+#[cfg(unix)]
+fn at_range_dev_stdin_stacked() {
+    lat_default()
+        .arg("/dev/stdin@1@3")
+        .write_stdin("a\nb\nc\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("(2 shown /  total)"))
+        .stdout(predicate::str::contains("     1\ta\n     3\tc\n"));
+}
+
+#[test]
+#[cfg(unix)]
+fn at_range_dev_stdin_negative() {
+    lat_default()
+        .arg("/dev/stdin@-2:")
+        .write_stdin("a\nb\nc\nd\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("(2 shown / 4 total)"))
+        .stdout(predicate::str::contains("     3\tc\n     4\td\n"));
+}
+
+#[test]
+#[cfg(unix)]
+fn at_range_dev_fd_zero() {
+    lat_default()
+        .arg("/dev/fd/0@2:3")
+        .write_stdin("a\nb\nc\nd\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("     2\tb\n     3\tc\n"));
+}
+
+#[test]
+#[cfg(unix)]
+fn at_range_fifo_positive_is_read_once() {
+    let output = run_fifo("@2:3", "a\nb\nc\nd\n");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("(2 shown /  total)"), "{stdout}");
+    assert!(stdout.contains("     2\tb\n     3\tc\n"), "{stdout}");
+}
+
+#[test]
+#[cfg(unix)]
+fn at_range_fifo_negative_is_buffered_once() {
+    let output = run_fifo("@-2:", "a\nb\nc\nd\n");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("(2 shown / 4 total)"), "{stdout}");
+    assert!(stdout.contains("     3\tc\n     4\td\n"), "{stdout}");
 }
 
 #[test]

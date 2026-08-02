@@ -96,7 +96,9 @@ SEPARATOR TEMPLATES:
   Escapes: \\a \\b \\f \\n \\r \\t \\v \\\\ \\{ \\uNNNN \\R (platform newline)
   Inside placeholders: \\} for literal }, \\\\ for literal \\
 
-  Standard input is shown as <stdin> in separators."
+  Standard input is shown as <stdin> in separators. For portable ranged stdin,
+  prefer -@RANGE or @RANGE. On Unix, /dev/stdin and /dev/fd/0 are also treated
+  as aliases for -."
 )]
 struct Args {
     /// Files to concatenate (- for stdin)
