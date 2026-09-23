@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use template::Template;
 
 const STDIN_AT_RANGE_ARG_PREFIX: &str = "\x1Flat-stdin-at-range:";
+const RANGE_SUFFIX_FORMS: &str = "range suffix must be @N, @START:END, @:END, or @START:";
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ErrorMode {
@@ -39,6 +40,7 @@ LINE RANGES:
 
   Ranges are 1-based and apply independently to each file. With -n or -b,
   displayed line numbers match original file positions (so may be non-contiguous).
+  Do not prefix positive line numbers with +; @N:+COUNT is not count syntax.
 
   A negative line number counts from the end of the file: -1 is the last
   line. Examples:
@@ -66,6 +68,9 @@ PER-FILE RANGES (-R):
   times with different ranges. Use -@RANGE (or @RANGE) to filter stdin
   (e.g. -@1:10, @1:10, or @1:10@50:60).
 
+  Existing filenames containing @ are read literally. Otherwise, a final
+  @ component that looks like a range but is malformed is an error.
+
 ERRORS:
   In lat mode, an input that cannot be read (missing file, permission
   denied, ...) is reported as an error banner in the file's position in
@@ -87,11 +92,11 @@ SEPARATOR TEMPLATES:
     {*TEXT}    Repeat TEXT to fill remaining terminal width
     {-N*TEXT}  Fill remaining width, but repeat TEXT at least N times
 
-  Line number placeholders:
-    {#B}  Range begin line
-    {#E}  Range end line
-    {#C}  Count of lines in range
-    {#T}  Total number of lines in file
+  Line/entry count placeholders:
+    {#B}  Range begin line (or first directory entry)
+    {#E}  Range end line (or last directory entry)
+    {#C}  Count of lines or directory entries shown
+    {#T}  Total number of lines or directory entries
 
   Escapes: \\a \\b \\f \\n \\r \\t \\v \\\\ \\{ \\uNNNN \\R (platform newline)
   Inside placeholders: \\} for literal }, \\\\ for literal \\
@@ -140,6 +145,8 @@ struct Args {
             Ranges can be stacked: file.txt@1:10@50:60 shows both ranges. \
             Files without @RANGE are shown in full. \
             Use -@RANGE (or @RANGE) to filter stdin (e.g. -@1:10 or @1:10). \
+            Existing filenames containing @ win; otherwise a malformed range-like \
+            final @ component is an error. \
             Cannot be combined with -r."
     )]
     at_range: bool,
@@ -152,7 +159,9 @@ struct Args {
             an error when passed the path to a directory. Lat will display the \
             directory in a manner similar to how it displays files, with the \
             \"content\" being roughly equivalent to default `ls -1F <dir>`. \
-            With -R: any @RANGE suffix is silently ignored. On by default (see -C)."
+            Separator counts report the number of entries emitted. \
+            With -r or -R, line ranges are ignored for directories and lat prints a warning. \
+            On by default (see -C)."
     )]
     dir_mode: bool,
 
@@ -288,6 +297,15 @@ fn parse_stacked_ranges(s: &str) -> Result<Vec<LineRange>, error::LatError> {
     s.split('@').map(LineRange::parse).collect()
 }
 
+fn looks_like_line_range(s: &str) -> bool {
+    let s = s.trim();
+    s.is_empty()
+        || s.contains(':')
+        || s.as_bytes()
+            .first()
+            .is_some_and(|&b| b.is_ascii_digit() || matches!(b, b'+' | b'-'))
+}
+
 /// Parse a file argument with optional stacked @RANGE suffixes (used with
 /// -R), e.g. file@1:10 or file@1:10@50:60.
 fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String> {
@@ -299,8 +317,8 @@ fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String>
         .strip_prefix("-@")
         .or_else(|| arg.strip_prefix(STDIN_AT_RANGE_ARG_PREFIX))
     {
-        let ranges =
-            parse_stacked_ranges(range_part).map_err(|e| format!("-@{range_part}: {e}"))?;
+        let ranges = parse_stacked_ranges(range_part)
+            .map_err(|e| format!("-@{range_part}: {e}; {RANGE_SUFFIX_FORMS}"))?;
         return Ok((PathBuf::from("-"), Some(RangeSet::new(ranges))));
     }
 
@@ -315,8 +333,13 @@ fn parse_file_at_range(arg: &str) -> Result<(PathBuf, Option<RangeSet>), String>
     let mut rest = arg;
     let mut ranges: Vec<LineRange> = Vec::new();
     while let Some(at_pos) = rest.rfind('@') {
-        let Ok(range) = LineRange::parse(&rest[at_pos + 1..]) else {
-            break;
+        let range_text = &rest[at_pos + 1..];
+        let range = match LineRange::parse(range_text) {
+            Ok(range) => range,
+            Err(error) if looks_like_line_range(range_text) => {
+                return Err(format!("{arg}: {error}; {RANGE_SUFFIX_FORMS}"));
+            }
+            Err(_) => break,
         };
         ranges.push(range);
         rest = &rest[..at_pos];
@@ -683,10 +706,62 @@ fn main() {
         inline_errors,
     );
 
+    for warning in &outcome.warnings {
+        eprintln!("lat: warning: {warning}");
+    }
     for e in &outcome.stderr_errors {
         eprintln!("lat: {e}");
     }
     if outcome.error_count > 0 {
         std::process::exit(outcome.error_count.min(125) as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MAN_PAGE: &str = include_str!("../man/lat.1");
+
+    #[test]
+    fn man_page_documents_every_visible_cli_option() {
+        let normalized = MAN_PAGE.replace("\\-", "-");
+        let command = Args::command();
+
+        for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
+            if let Some(short) = arg.get_short() {
+                let flag = format!("-{short}");
+                assert!(
+                    normalized.contains(&flag),
+                    "man page does not document {flag}"
+                );
+            }
+            if let Some(long) = arg.get_long() {
+                let flag = format!("--{long}");
+                assert!(
+                    normalized.contains(&flag),
+                    "man page does not document {flag}"
+                );
+            }
+        }
+
+        assert!(
+            !normalized.contains("--lat"),
+            "man page still documents removed --lat"
+        );
+        assert!(
+            !MAN_PAGE.contains(".BR \\-N"),
+            "man page still documents removed -N"
+        );
+    }
+
+    #[test]
+    fn man_page_header_matches_package_version() {
+        let header = MAN_PAGE.lines().next().expect("man page has a header");
+        let expected = format!("\"lat {}\"", env!("CARGO_PKG_VERSION"));
+        assert!(
+            header.contains(&expected),
+            "man page header {header:?} does not contain {expected:?}"
+        );
     }
 }

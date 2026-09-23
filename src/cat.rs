@@ -194,16 +194,26 @@ fn get_input_type(path: &Path) -> io::Result<InputType> {
     }
 }
 
-/// An input that has been probed and opened, but not yet read.
+struct DirectoryListing {
+    entries: Vec<(String, &'static str)>,
+}
+
+impl DirectoryListing {
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// An input that has been probed and opened or prepared, but not yet written.
 enum Input {
     Stdin,
-    Dir,
+    Dir(DirectoryListing),
     File { file: File, regular: bool },
 }
 
 impl Input {
     fn is_dir(&self) -> bool {
-        matches!(self, Self::Dir)
+        matches!(self, Self::Dir(_))
     }
 
     fn is_one_shot(&self) -> bool {
@@ -212,6 +222,13 @@ impl Input {
 
     fn is_regular_file(&self) -> bool {
         matches!(self, Self::File { regular: true, .. })
+    }
+
+    fn directory_entry_count(&self) -> Option<usize> {
+        match self {
+            Self::Dir(listing) => Some(listing.len()),
+            _ => None,
+        }
     }
 }
 
@@ -223,7 +240,7 @@ fn open_input(path: &Path, options: &OutputOptions) -> Result<Input, String> {
         Ok(InputType::StdIn) => Ok(Input::Stdin),
         Ok(InputType::Directory) => {
             if options.list_dirs {
-                Ok(Input::Dir)
+                read_directory(path).map(Input::Dir)
             } else {
                 Err("Is a directory".into())
             }
@@ -253,7 +270,7 @@ fn cat_input(
             let stdin = io::stdin();
             cat_reader(stdin.lock(), options, state, ranges, false, writer)
         }
-        Input::Dir => return list_directory(path, writer),
+        Input::Dir(listing) => return write_directory(path, &listing, writer),
         Input::File { file, .. } => cat_reader(file, options, state, ranges, false, writer),
     };
     result.map_err(|e| format!("{}: {e}", path.display()))
@@ -268,7 +285,7 @@ fn read_one_shot_input(input: Input) -> io::Result<Vec<u8>> {
         Input::File { mut file, .. } => {
             file.read_to_end(&mut data)?;
         }
-        Input::Dir => unreachable!("directories are never buffered as one-shot inputs"),
+        Input::Dir(_) => unreachable!("directories are never buffered as one-shot inputs"),
     }
     Ok(data)
 }
@@ -328,7 +345,7 @@ fn classify_suffix(ft: std::fs::FileType, _mode: u32) -> &'static str {
     }
 }
 
-fn list_directory(path: &Path, writer: &mut impl Write) -> Result<(), String> {
+fn read_directory(path: &Path) -> Result<DirectoryListing, String> {
     let mut entries: Vec<_> = fs::read_dir(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
         .filter_map(|entry| {
@@ -351,7 +368,15 @@ fn list_directory(path: &Path, writer: &mut impl Write) -> Result<(), String> {
         })
         .collect();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    for (name, suffix) in &entries {
+    Ok(DirectoryListing { entries })
+}
+
+fn write_directory(
+    path: &Path,
+    listing: &DirectoryListing,
+    writer: &mut impl Write,
+) -> Result<(), String> {
+    for (name, suffix) in &listing.entries {
         writer
             .write_all(format!("{name}{suffix}\n").as_bytes())
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -665,11 +690,13 @@ fn count_lines(path: &Path) -> io::Result<usize> {
     Ok(count)
 }
 
-/// Result of a cat_files run: how many inputs failed (for the exit code)
-/// and the error messages that still need to be printed to stderr (errors
-/// already reported in-band as banners are counted but not included).
+/// Result of a cat_files run: how many inputs failed (for the exit code),
+/// non-fatal warnings, and the error messages that still need to be printed to
+/// stderr (errors already reported in-band as banners are counted but not
+/// included).
 pub struct CatOutcome {
     pub error_count: usize,
+    pub warnings: Vec<String>,
     pub stderr_errors: Vec<String>,
 }
 
@@ -689,6 +716,7 @@ pub fn cat_files(
     let mut writer = BufWriter::with_capacity(32 * 1024, stdout.lock());
     let mut state = OutputState::new();
     let mut error_count = 0usize;
+    let mut warnings: Vec<String> = Vec::new();
     let mut stderr_errors: Vec<String> = Vec::new();
     let needs_lines = separator.is_some_and(|t| t.has_line_placeholders());
 
@@ -723,13 +751,21 @@ pub fn cat_files(
         let is_dir = input.is_dir();
         let is_one_shot = input.is_one_shot();
         let is_regular_file = input.is_regular_file();
+        let directory_entry_count = input.directory_entry_count();
         let mut input = Some(input);
+
+        if is_dir && ranges.is_some() {
+            warnings.push(format!(
+                "{}: line ranges are ignored for directories",
+                path.display()
+            ));
+        }
 
         // Resolve from-end (negative) range bounds against the input's total
         // line count. One-shot inputs must be buffered once to know where the
         // end is; reopening them can consume the stream before it is rendered.
         let mut buffered_data: Option<Vec<u8>> = None;
-        let mut known_total: Option<usize> = None;
+        let mut known_total = directory_entry_count;
         let mut resolved: Option<RangeSet> = None;
         if let Some(rs) = ranges
             && rs.has_relative()
@@ -768,7 +804,11 @@ pub fn cat_files(
             known_total = Some(total);
             resolved = Some(rs.resolve(total));
         }
-        let ranges = resolved.as_ref().or(ranges.as_ref());
+        let ranges = if is_dir {
+            None
+        } else {
+            resolved.as_ref().or(ranges.as_ref())
+        };
 
         // Render separator before file content (the probe above succeeded,
         // so the input is known to be readable)
@@ -862,6 +902,7 @@ pub fn cat_files(
 
     CatOutcome {
         error_count,
+        warnings,
         stderr_errors,
     }
 }

@@ -81,6 +81,12 @@ impl LineRange {
 }
 
 fn parse_line_num(s: &str, original: &str) -> Result<i64, LatError> {
+    if s.starts_with('+') {
+        return Err(LatError::InvalidRange(
+            original.to_string(),
+            "explicit '+' is not supported; omit it for an absolute line number".into(),
+        ));
+    }
     let n: i64 = s.parse().map_err(|_| {
         LatError::InvalidRange(
             original.to_string(),
@@ -278,6 +284,12 @@ mod tests {
     fn parse_zero() {
         assert!(LineRange::parse("0").is_err());
         assert!(LineRange::parse("-0").is_err());
+    }
+
+    #[test]
+    fn parse_explicit_plus_is_rejected() {
+        assert!(LineRange::parse("+5").is_err());
+        assert!(LineRange::parse("1:+5").is_err());
     }
 
     #[test]

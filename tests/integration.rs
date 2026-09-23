@@ -2042,8 +2042,76 @@ fn at_range_literal_filename_with_at() {
 }
 
 #[test]
+fn at_range_existing_malformed_range_shaped_filename_is_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let weird_name = dir.path().join("file@10:2");
+    std::fs::write(&weird_name, "content\n").unwrap();
+    lat()
+        .arg("-R")
+        .arg(&weird_name)
+        .assert()
+        .success()
+        .stdout("content\n");
+}
+
+#[test]
+fn at_range_malformed_reversed_range_is_diagnosed() {
+    let f = temp_file("a\nb\nc\n");
+    let spec = format!("{}@10:2", f.path().display());
+    lat()
+        .arg("-R")
+        .arg(spec)
+        .assert()
+        .failure()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("invalid line range '10:2'"))
+        .stderr(predicate::str::contains(
+            "range suffix must be @N, @START:END, @:END, or @START:",
+        ));
+}
+
+#[test]
+fn at_range_malformed_count_like_range_is_diagnosed() {
+    lat()
+        .arg("-R")
+        .arg("/nonexistent@288:+130")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid line range '288:+130'"))
+        .stderr(predicate::str::contains(
+            "range suffix must be @N, @START:END, @:END, or @START:",
+        ));
+}
+
+#[test]
+fn at_range_malformed_stdin_range_is_diagnosed() {
+    lat()
+        .arg("-R")
+        .arg("-@1:+130")
+        .write_stdin("a\nb\nc\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid line range '1:+130'"))
+        .stderr(predicate::str::contains(
+            "range suffix must be @N, @START:END, @:END, or @START:",
+        ));
+}
+
+#[test]
+fn at_range_malformed_stacked_range_is_diagnosed() {
+    let f = temp_file("a\nb\nc\n");
+    let spec = format!("{}@1:2@4:3", f.path().display());
+    lat()
+        .arg("-R")
+        .arg(spec)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("invalid line range '4:3'"));
+}
+
+#[test]
 fn at_range_invalid_range_fallback() {
-    // Invalid range after @ → treat whole string as filename → file not found
+    // A suffix that does not look range-like remains part of the filename.
     lat()
         .arg("-R")
         .arg("/nonexistent@notarange")
@@ -2104,6 +2172,7 @@ fn dir_mode_lists_entries() {
         .arg(dir.path())
         .assert()
         .success()
+        .stderr(predicate::str::is_empty())
         .stdout("aaa.txt\nbbb.txt\nccc/\n");
 }
 
@@ -2175,22 +2244,72 @@ fn implicit_lat_mode_implies_dir() {
         .arg(dir.path())
         .assert()
         .success()
+        .stdout(predicate::str::contains("(1 shown / 1 total)"))
         .stdout(predicate::str::contains("hello.txt\n"));
 }
 
 #[test]
-fn dir_mode_at_range_ignored() {
+fn implicit_lat_mode_counts_empty_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    lat_default()
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::is_empty())
+        .stdout(predicate::str::contains("(0 shown / 0 total)"));
+}
+
+#[test]
+fn dir_mode_at_range_warns_and_lists_all_entries() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "").unwrap();
     std::fs::write(dir.path().join("b.txt"), "").unwrap();
-    // -R with @RANGE on a directory: range is silently ignored, full listing shown
     let dir_arg = format!("{}@1", dir.path().display());
     lat()
         .args(["-D", "-R"])
         .arg(&dir_arg)
         .assert()
         .success()
+        .stderr(
+            predicate::str::contains("lat: warning:").and(predicate::str::contains(
+                "line ranges are ignored for directories",
+            )),
+        )
         .stdout("a.txt\nb.txt\n");
+}
+
+#[test]
+fn dir_mode_global_range_warns_and_lists_all_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "").unwrap();
+    lat()
+        .args(["-D", "-r", "1"])
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "line ranges are ignored for directories",
+        ))
+        .stdout("a.txt\nb.txt\n");
+}
+
+#[test]
+fn implicit_dir_at_range_warning_reports_full_entry_count() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "").unwrap();
+    let dir_arg = format!("{}@1", dir.path().display());
+    lat_default()
+        .arg(dir_arg)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "line ranges are ignored for directories",
+        ))
+        .stdout(predicate::str::contains("(2 shown / 2 total)"))
+        .stdout(predicate::str::contains("a.txt\n"))
+        .stdout(predicate::str::contains("b.txt\n"));
 }
 
 // --- Error reporting (--errors) ---

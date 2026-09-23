@@ -1,4 +1,4 @@
-.TH LAT 1 2026-01-27 "lat 0.1.0" "User Commands"
+.TH LAT 1 2026-08-08 "lat 0.1.0" "User Commands"
 .SH NAME
 lat \- cat with extras
 .SH SYNOPSIS
@@ -24,6 +24,20 @@ can:
 print a separator (optionally templated) before each file
 .IP \(bu 2
 filter output to specific line ranges
+.IP \(bu 2
+list directory entries with type suffixes
+.PP
+By default,
+.B lat
+enables per-file
+.B @RANGE
+syntax, filename separators, directory listing, line numbering, and inline
+error banners.
+Use
+.B \-C
+to disable those defaults and act like plain
+.BR cat (1);
+individual features can then be enabled explicitly.
 .SH OPTIONS
 .TP
 .BR \-A ", " \-\-show\-all
@@ -45,7 +59,9 @@ at end of each line.
 .TP
 .BR \-n ", " \-\-number
 Number all output lines.
-Line numbers reset for each file.
+Enabled by default in lat mode.
+Line numbers reset for each file; with ranges, they match original file
+positions and may be non-contiguous.
 .TP
 .BR \-s ", " \-\-squeeze\-blank
 Suppress repeated empty output lines.
@@ -68,9 +84,13 @@ notation for non-printing bytes, except for LF and TAB.
 .B \-u
 Ignored (present for compatibility).
 .TP
-.BR \-l ", " \-\-lat
-Equivalent to
-.BR \-RNDn .
+.BR \-C ", " \-\-cat
+Disable the implicit
+.B \-RFDn
+lat-mode defaults and use cat-style standard-error reporting.
+Each feature can still be enabled explicitly; for example,
+.B lat \-C \-n
+acts as plain cat with line numbers.
 .TP
 .BR \-r ", " \-\-line\-range " " \fIRANGE\fR
 Display only lines that fall within
@@ -99,12 +119,26 @@ Use
 .B \-@RANGE
 or
 .B @RANGE
-to filter stdin (e.g.\&
-.BR \-@1:10 )
+to filter standard input (for example,
+.B \-@1:10
 or
 .BR @1:10 ).
+On Unix,
+.B /dev/stdin
+and
+.B /dev/fd/0
+are also treated as aliases for
+.BR \- .
 Cannot be combined with
 .BR \-r .
+Existing filenames containing
+.B @
+are read literally.
+Otherwise, if a final
+.B @
+component looks like a range but is malformed,
+.B lat
+reports an invalid-range diagnostic and the supported forms.
 .TP
 .BR \-D ", " \-\-dir
 Enable passing directory names to
@@ -126,31 +160,35 @@ for sockets,
 for FIFOs,
 .B *
 for executable files.
+Separator count placeholders report the number of directory entries emitted.
 With
-.BR \-R :
-any
-.B @RANGE
-suffix on a directory is silently ignored.
-.B \-l
-implies
-.BR \-D .
+.B \-r
+or
+.BR \-R ,
+line ranges are ignored for directories,
+.B lat
+prints a warning, and the complete directory listing is shown.
+Enabled by default in lat mode.
 .TP
-.BR \-N ", " \-\-show\-filename
+.BR \-F ", " \-\-show\-filename
 Print a separator before each file.
+Enabled by default in lat mode.
 Standard input is shown as
 .BR <stdin> .
 .TP
 .BR \-S ", " \-\-separator " " \fITEMPLATE\fR
 Separator template.
 Implies
-.BR \-N .
+.BR \-F .
 .TP
 .BR \-B ", " \-\-absolute\-paths
 Use absolute paths when rendering filename placeholders in a separator template.
+By default, placeholders use the original path string from the command line.
 .TP
 .BR \-\-path\-separator " " \fISTRING\fR
 Replace the OS path separator in filename placeholders with
 .IR STRING .
+This affects placeholder output only, not file lookup.
 .TP
 .BR \-\-errors " " \fIMODE\fR
 Where to report errors for inputs that cannot be read
@@ -173,10 +211,10 @@ standard error.
 The exit status is non-zero either way.
 Errors that occur mid-read, and usage errors, always go to standard error.
 .TP
-.BR \-\-help
+.BR \-h ", " \-\-help
 Show help and exit.
 .TP
-.BR \-\-version
+.BR \-V ", " \-\-version
 Show version and exit.
 .SH LINE RANGES
 Ranges are 1-based and apply independently to each input file.
@@ -202,6 +240,11 @@ inclusive.
 Lines
 .I START
 through end of file.
+.PP
+Positive line numbers do not take a leading
+.BR + ;
+.B @N:+COUNT
+is not count syntax.
 .PP
 A negative line number counts from the end of the file:
 .B \-1
@@ -230,7 +273,7 @@ When range filtering is active and line numbering is enabled
 (so they may be non-contiguous).
 .SH SEPARATOR TEMPLATES
 The
-.BR \-N / \-S
+.BR \-F / \-S
 separator is rendered once before each file's content.
 The default separator is:
 .IP
@@ -279,12 +322,28 @@ to fill the remaining terminal width on the current line, but emit at least
 repetitions of
 .IR TEXT .
 
+.SS Line and entry count placeholders
+.TP
+.B {#B}
+First displayed line number for the effective range,
+or the first directory entry position.
+.TP
+.B {#E}
+Last displayed line number for the effective range,
+or the last directory entry position.
+.TP
+.B {#C}
+Number of lines or directory entries shown.
+.TP
+.B {#T}
+Total number of lines or directory entries, when known.
+
 .SS Escapes
 Outside placeholders,
 .B lat
 recognizes:
 .IP
-.BR "\en" ", " "\er" ", " "\et" ", " "\ef" ", " "\e\e" ", " "\e{" ", " "\euNNNN" ", " "\eR"
+.BR "\ea" ", " "\eb" ", " "\ef" ", " "\en" ", " "\er" ", " "\et" ", " "\ev" ", " "\e\e" ", " "\e{" ", " "\euNNNN" ", " "\eR"
 .PP
 .B \eR
 is a platform newline: LF on Unix and CRLF on Windows.
@@ -306,7 +365,7 @@ Show lines 1\(en10 of one file and lines 50\(en60 of another, with
 line numbers and filename separators:
 .IP
 .nf
-lat \-l src/main.rs@1:10 src/cat.rs@50:60
+lat src/main.rs@1:10 src/cat.rs@50:60
 .fi
 .PP
 Show only lines 10 through 20:
