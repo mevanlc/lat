@@ -21,7 +21,7 @@ flags,
 .B lat
 can:
 .IP \(bu 2
-print a separator (optionally templated) before each file
+print a configurable heading before each file
 .IP \(bu 2
 filter output to specific line ranges
 .IP \(bu 2
@@ -31,7 +31,7 @@ By default,
 .B lat
 enables per-file
 .B @RANGE
-syntax, filename separators, directory listing, line numbering, and inline
+syntax, file headings, directory listing, line numbering, and inline
 error banners.
 Use
 .B \-C
@@ -85,9 +85,7 @@ notation for non-printing bytes, except for LF and TAB.
 Ignored (present for compatibility).
 .TP
 .BR \-C ", " \-\-cat
-Disable the implicit
-.B \-RFDn
-lat-mode defaults and use cat-style standard-error reporting.
+Disable the lat-mode defaults and use cat-style standard-error reporting.
 Each feature can still be enabled explicitly; for example,
 .B lat \-C \-n
 acts as plain cat with line numbers.
@@ -170,19 +168,20 @@ line ranges are ignored for directories,
 prints a warning, and the complete directory listing is shown.
 Enabled by default in lat mode.
 .TP
-.BR \-F ", " \-\-show\-filename
-Print a separator before each file.
-Enabled by default in lat mode.
+.BI \-\-heading [=TEMPLATE]
+Print a heading before each file. A bare flag selects the built-in template.
+Attach a custom template with
+.B = .
+Headings are enabled by default in lat mode and disabled by default with
+.BR \-C .
 Standard input is shown as
 .BR <stdin> .
 .TP
-.BR \-S ", " \-\-separator " " \fITEMPLATE\fR
-Separator template.
-Implies
-.BR \-F .
+.B \-\-no\-heading
+Hide file headings. If heading flags are repeated, the last one wins.
 .TP
 .BR \-B ", " \-\-absolute\-paths
-Use absolute paths when rendering filename placeholders in a separator template.
+Use absolute paths when rendering filename placeholders in a heading template.
 By default, placeholders use the original path string from the command line.
 .TP
 .BR \-\-path\-separator " " \fISTRING\fR
@@ -194,7 +193,7 @@ This affects placeholder output only, not file lookup.
 Where to report errors for inputs that cannot be read
 (missing files, permission denied, and similar).
 .B banner
-prints the error as a separator banner on standard output,
+prints the error as a banner on standard output,
 in the file's position in the output;
 .B stderr
 prints errors to standard error after all output, like
@@ -206,7 +205,7 @@ in lat mode and
 with
 .BR \-C .
 .B banner
-requires separators; when separators are disabled, errors fall back to
+requires headings; when headings are disabled, errors fall back to
 standard error.
 The exit status is non-zero either way.
 Errors that occur mid-read, and usage errors, always go to standard error.
@@ -271,20 +270,23 @@ to find the end.
 When range filtering is active and line numbering is enabled
 (\-n or \-b), displayed line numbers match the original file line numbers
 (so they may be non-contiguous).
-.SH SEPARATOR TEMPLATES
-The
-.BR \-F / \-S
-separator is rendered once before each file's content.
-The default separator is:
+.SH HEADING TEMPLATES
+The heading is rendered once before each file's content.
+The built-in template is:
 .IP
-.BR "\eR─── {} ({#C} shown / {#T} total) {\-3*─}\eR"
+.BR "\eR─── {} ({#C} shown / {#T} total){{1* }}{{\-3*─}}\eR"
 .PP
-This expands to a blank line, then a fixed separator prefix followed by
-the file name and line counts, then an expanding right-side rule.
+This prints a blank line, then a fixed prefix followed by the filename and
+line counts. The expanding right border appears when standard output is a
+terminal. Inline error banners use the same border behavior.
 
 Template text supports:
 .SS Placeholders
 Placeholders are written in braces.
+A placeholder in doubled braces expands normally on a terminal and is omitted
+when standard output is redirected. For example,
+.B {{/}}
+prints the basename only on a terminal.
 .TP
 .B {}
 Full path.
@@ -362,7 +364,7 @@ lat file.txt
 .fi
 .PP
 Show lines 1\(en10 of one file and lines 50\(en60 of another, with
-line numbers and filename separators:
+line numbers and file headings:
 .IP
 .nf
 lat src/main.rs@1:10 src/cat.rs@50:60
@@ -393,16 +395,16 @@ Show several ranges of one file in a single pass:
 lat src/main.rs@1:40@200:260@\-30:
 .fi
 .PP
-Print a header before each file using only the basename:
+Print a heading before each file using only the basename:
 .IP
 .nf
-lat \-S "== {/} ==\\en" a.txt b.txt
+lat \-\-heading="== {/} ==\\en" a.txt b.txt
 .fi
 .PP
 Use absolute paths and replace path separators:
 .IP
 .nf
-lat \-B \-\-path\-separator :: \-S "{//}\\en" path/to/file.txt
+lat \-B \-\-path\-separator :: \-\-heading="{//}\\en" path/to/file.txt
 .fi
 .SH EXIT STATUS
 .B lat

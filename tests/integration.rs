@@ -6,7 +6,7 @@ use tempfile::NamedTempFile;
 
 fn lat() -> Command {
     // Most tests are validating cat-compatible behavior. `lat` defaults to "lat mode"
-    // (separators, -R parsing, directory listing, numbering), so opt into plain-cat
+    // (headings, -R parsing, directory listing, numbering), so opt into plain-cat
     // behavior for the default test helper.
     let mut cmd = cargo_bin_cmd!("lat");
     cmd.arg("-C");
@@ -1101,22 +1101,26 @@ fn negative_range_no_trailing_newline() {
 
 #[test]
 fn negative_range_missing_file_errors() {
+    let dir = tempfile::tempdir().unwrap();
     lat()
         .args(["-r", "-2:"])
-        .arg("definitely-not-a-real-file.txt")
+        .arg(dir.path().join("missing.txt"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("No such file"));
+        .stderr(
+            predicate::str::contains("No such file")
+                .or(predicate::str::contains("cannot find the file specified")),
+        );
 }
 
-// --- Filename separator ---
+// --- File headings ---
 
 #[test]
-fn show_filename_custom_template() {
+fn heading_custom_template() {
     let f = temp_file("hello\n");
     let path_str = f.path().to_str().unwrap();
     lat()
-        .args(["-S", "=== {} ===\\n"])
+        .args(["--heading==== {} ===\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -1126,11 +1130,11 @@ fn show_filename_custom_template() {
 }
 
 #[test]
-fn show_filename_basename_placeholder() {
+fn heading_basename_placeholder() {
     let f = temp_file("hello\n");
     let basename = f.path().file_name().unwrap().to_str().unwrap();
     lat()
-        .args(["-S", "### {/}\\n"])
+        .args(["--heading=### {/}\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -1140,10 +1144,10 @@ fn show_filename_basename_placeholder() {
 }
 
 #[test]
-fn separator_implies_show_filename() {
+fn custom_heading_enables_headings_in_cat_mode() {
     let f = temp_file("hi\n");
     lat()
-        .args(["-S", "[{}]\\n"])
+        .args(["--heading=[{}]\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -1152,35 +1156,74 @@ fn separator_implies_show_filename() {
 }
 
 #[test]
-fn show_filename_default_separator() {
+fn bare_heading_takes_no_filename_argument_and_omits_redirected_border() {
     let f = temp_file("hi\n");
     let path_str = f.path().to_str().unwrap();
-    lat()
-        .env("COLUMNS", "120")
-        .arg("-F")
+    let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+    lat_default()
+        .args(["--heading", "--cat"])
+        .env("COLUMNS", "200")
         .arg(f.path())
         .assert()
         .success()
-        // Default template uses a fixed left prefix and expanding right-side rule.
-        .stdout(predicate::str::starts_with("\n"))
-        .stdout(predicate::str::contains(format!(
-            "\n─── {path_str} (1 shown / 1 total) ─"
-        )))
-        .stdout(predicate::str::contains("\nhi\n"))
-        .stdout(predicate::str::contains("─"))
-        .stdout(predicate::str::contains(path_str))
-        .stdout(predicate::str::contains("hi\n"))
-        .stdout(predicate::str::contains(format!("\n{path_str} (1/1)\n")).not());
+        .stdout(format!(
+            "{newline}─── {path_str} (1 shown / 1 total){newline}hi\n"
+        ));
 }
 
 #[test]
-fn show_filename_multiple_files() {
+fn last_heading_flag_wins() {
+    let f = temp_file("hi\n");
+    let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+    let path = f.path().display();
+    let builtin = format!("{newline}─── {path} (1 shown / 1 total){newline}hi\n");
+    for (flags, expected) in [
+        (["--heading=old", "--no-heading"], "hi\n"),
+        (["--no-heading", "--heading=new\\n"], "new\nhi\n"),
+        (["--heading=old", "--heading=new\\n"], "new\nhi\n"),
+        (["--heading=old", "--heading"], builtin.as_str()),
+        (["--no-heading", "--heading"], builtin.as_str()),
+    ] {
+        lat()
+            .args(flags)
+            .arg(f.path())
+            .assert()
+            .success()
+            .stdout(expected.to_owned());
+    }
+}
+
+#[test]
+fn no_heading_in_lat_mode_keeps_numbering() {
+    let f = temp_file("hi\n");
+    lat_default()
+        .arg("--no-heading")
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("     1\thi\n");
+}
+
+#[test]
+fn redirected_custom_heading_omits_only_doubled_placeholders() {
+    let f = temp_file("hi\n");
+    lat()
+        .args([r"--heading=left{{#T}}{{/}}{{*=}}{2*=}\n"])
+        .env("COLUMNS", "120")
+        .arg(f.path())
+        .assert()
+        .success()
+        .stdout("left==\nhi\n");
+}
+
+#[test]
+fn heading_multiple_files() {
     let f1 = temp_file("aaa\n");
     let f2 = temp_file("bbb\n");
     let p1 = f1.path().to_str().unwrap().to_string();
     let p2 = f2.path().to_str().unwrap().to_string();
     lat()
-        .arg("-F")
+        .arg("--heading")
         .arg(f1.path())
         .arg(f2.path())
         .assert()
@@ -1192,10 +1235,10 @@ fn show_filename_multiple_files() {
 }
 
 #[test]
-fn show_filename_parent_placeholder() {
+fn heading_parent_placeholder() {
     let f = temp_file("x\n");
     lat()
-        .args(["-S", "{//}\\n"])
+        .args(["--heading={//}\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -1205,14 +1248,14 @@ fn show_filename_parent_placeholder() {
 }
 
 #[test]
-fn show_filename_no_ext_placeholder() {
+fn heading_no_ext_placeholder() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.txt");
     std::fs::write(&path, "x\n").unwrap();
     let path_str = path.to_str().unwrap();
     let no_ext = &path_str[..path_str.len() - 4]; // strip ".txt"
     lat()
-        .args(["-S", "{.}\\n"])
+        .args(["--heading={.}\\n"])
         .arg(&path)
         .assert()
         .success()
@@ -1223,8 +1266,9 @@ fn show_filename_no_ext_placeholder() {
 
 #[test]
 fn directory_error() {
+    let dir = tempfile::tempdir().unwrap();
     lat()
-        .arg("/tmp")
+        .arg(dir.path())
         .assert()
         .failure()
         .stderr(predicate::str::contains("Is a directory"));
@@ -1272,7 +1316,7 @@ fn zero_range_error() {
 #[test]
 fn invalid_template_error() {
     lat()
-        .args(["-S", "{unclosed"])
+        .args(["--heading={unclosed"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("unclosed placeholder"));
@@ -1281,7 +1325,7 @@ fn invalid_template_error() {
 #[test]
 fn invalid_template_unknown_escape() {
     lat()
-        .args(["-S", "\\q"])
+        .args(["--heading=\\q"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("unknown escape"));
@@ -1488,7 +1532,7 @@ fn template_fill_with_null_bytes() {
     let f = temp_file("hi\n");
     // \u0000 produces a null byte — this used to collide with the sentinel
     lat()
-        .args(["-S", "\\u0000{*=}\\n"])
+        .args(["--heading=\\u0000{*=}\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -1502,7 +1546,7 @@ fn absolute_paths_flag() {
     let f = temp_file("content\n");
     let abs = std::fs::canonicalize(f.path()).unwrap();
     lat()
-        .args(["-B", "-S", "{}\\n"])
+        .args(["-B", "--heading={}\\n"])
         .arg(f.path())
         .assert()
         .success()
@@ -1519,7 +1563,7 @@ fn path_separator_flag() {
     std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
     std::fs::write(&file_path, "data\n").unwrap();
     lat()
-        .args(["--path-separator", "::", "-S", "{}\\n"])
+        .args(["--path-separator", "::", "--heading={}\\n"])
         .arg(&file_path)
         .assert()
         .success()
@@ -1835,8 +1879,8 @@ fn at_range_negative_stdin_no_dash() {
 }
 
 #[test]
-fn at_range_negative_separator_counts() {
-    // Default lat mode: separator shows resolved shown/total counts
+fn at_range_negative_heading_counts() {
+    // Default lat mode: heading shows resolved shown/total counts
     let f = temp_file("a\nb\nc\nd\ne\n");
     let path = f.path().to_str().unwrap();
     lat_default()
@@ -1940,7 +1984,7 @@ fn at_range_stacked_stdin_bare() {
 }
 
 #[test]
-fn at_range_stacked_separator_counts() {
+fn at_range_stacked_heading_counts() {
     let f = temp_file("a\nb\nc\nd\ne\nf\n");
     let path = f.path().to_str().unwrap();
     lat_default()
@@ -2124,11 +2168,11 @@ fn at_range_invalid_range_fallback() {
 }
 
 #[test]
-fn at_range_with_separator() {
+fn at_range_with_heading() {
     let f = temp_file("a\nb\nc\n");
     let path = f.path().to_str().unwrap();
     lat()
-        .args(["-R", "-S", "{/}\\n"])
+        .args(["-R", "--heading={/}\\n"])
         .arg(format!("{path}@2"))
         .assert()
         .success()
@@ -2141,7 +2185,7 @@ fn at_range_with_separator() {
 // ===========================================================================
 
 #[test]
-fn implicit_lat_mode_implies_r_f_d_n() {
+fn implicit_lat_mode_enables_ranges_headings_dirs_and_numbering() {
     let f = temp_file("a\nb\nc\nd\n");
     let path = f.path().to_str().unwrap();
     let basename = f.path().file_name().unwrap().to_str().unwrap();
@@ -2150,8 +2194,8 @@ fn implicit_lat_mode_implies_r_f_d_n() {
     // implicit -n: line numbers present
     assert!(stdout.contains("     2\tb\n"), "expected numbered lines");
     assert!(stdout.contains("     3\tc\n"), "expected numbered lines");
-    // implicit -F: separator with filename present
-    assert!(stdout.contains(basename), "expected filename separator");
+    // default heading with filename present
+    assert!(stdout.contains(basename), "expected file heading");
     // implicit -R parsing: only lines 2-3, not line 1 or 4
     assert!(!stdout.contains("\ta\n"), "line 1 should be filtered out");
     assert!(!stdout.contains("\td\n"), "line 4 should be filtered out");
@@ -2375,10 +2419,10 @@ fn errors_stderr_opt_out_in_lat_mode() {
 }
 
 #[test]
-fn errors_stderr_default_with_cat_mode_separators() {
-    // -C is conformant even when separators are re-enabled with -F
+fn errors_stderr_default_with_cat_mode_headings() {
+    // -C is conformant even when headings are re-enabled with --heading
     lat()
-        .arg("-F")
+        .arg("--heading")
         .arg("/nonexistent_file_abc123")
         .assert()
         .failure()
@@ -2390,36 +2434,41 @@ fn errors_stderr_default_with_cat_mode_separators() {
 }
 
 #[test]
-fn errors_banner_opt_in_with_cat_mode_separators() {
-    lat()
-        .args(["-F", "--errors=banner"])
+fn errors_banner_opt_in_with_cat_mode_headings() {
+    let assert = lat()
+        .args(["--heading", "--errors=banner"])
+        .env("COLUMNS", "120")
         .arg("/nonexistent_file_abc123")
         .assert()
         .failure()
-        .stdout(predicate::str::contains("error:"))
         .stderr(predicate::str::is_empty());
+    let stdout = std::str::from_utf8(&assert.get_output().stdout).unwrap();
+    let banner = stdout.lines().nth(1).unwrap();
+    assert!(banner.starts_with("─── /nonexistent_file_abc123 (error: "));
+    assert!(banner.ends_with(')'), "{banner}");
 }
 
 #[test]
-fn errors_banner_without_separators_falls_back_to_stderr() {
-    // -C --errors=banner: no separators exist, so errors go to stderr
-    lat()
-        .arg("--errors=banner")
-        .arg("/nonexistent_file_abc123")
-        .assert()
-        .failure()
-        .stdout(predicate::str::is_empty())
-        .stderr(
-            predicate::str::contains("No such file")
-                .or(predicate::str::contains("cannot find the file specified")),
-        );
+fn errors_banner_without_headings_falls_back_to_stderr() {
+    for flag in ["-C", "--no-heading"] {
+        lat_default()
+            .args([flag, "--errors=banner"])
+            .arg("/nonexistent_file_abc123")
+            .assert()
+            .failure()
+            .stdout(predicate::str::is_empty())
+            .stderr(
+                predicate::str::contains("No such file")
+                    .or(predicate::str::contains("cannot find the file specified")),
+            );
+    }
 }
 
 #[test]
 fn error_banner_directory_without_dir_mode() {
     let dir = tempfile::tempdir().unwrap();
     lat()
-        .args(["-F", "--errors=banner"])
+        .args(["--heading", "--errors=banner"])
         .arg(dir.path())
         .assert()
         .failure()
@@ -2495,13 +2544,16 @@ fn short_help_plus_other_flags_shows_details_for_those_flags() {
 }
 
 #[test]
-fn short_help_plus_value_flags_consumes_values() {
+fn short_help_plus_heading_accepts_bare_and_attached_flags() {
     lat_default()
-        .args(["-h", "-S", "{/}"])
+        .args(["-h", "--heading={/}", "--heading", "--no-heading"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("-S, --separator:"))
-        .stdout(predicate::str::contains("Set separator template"));
+        .stdout(predicate::str::contains("--heading:"))
+        .stdout(predicate::str::contains("--no-heading:"))
+        .stdout(predicate::str::contains(
+            "A bare --heading selects the built-in template.",
+        ));
 }
 
 #[test]

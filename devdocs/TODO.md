@@ -17,7 +17,7 @@ the `man/lat.1` header must carry the same version.
   interface.
 - Describe every user-visible CLI, default, output, or exit-status change in
   the release notes, including removals and renames.
-- Consider `1.0.0` after the core range syntax, default mode, separator format,
+- Consider `1.0.0` after the core range syntax, default mode, heading format,
   error behavior, and compatibility policy are stable enough to maintain.
 
 Release checklist:

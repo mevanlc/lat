@@ -1,18 +1,18 @@
-# Separator Template Grammar
+# Heading Template Grammar
 
-This document is the authoritative grammar for `lat`'s separator template
-language, used with the `-S` / `--separator` flag.
+This document describes the templates used with `--heading=TEMPLATE`.
 
 ## EBNF
 
 ```ebnf
-(* ── lat separator template language ── *)
+(* ── lat heading template language ── *)
 
 template        = { element } ;
 
 element         = LITERAL
                 | escape
-                | placeholder ;
+                | placeholder
+                | terminal-only ;
 
 LITERAL         = ? any character except '\' and '{' ? ;
 
@@ -39,6 +39,8 @@ HEXDIG          = '0'-'9' | 'a'-'f' | 'A'-'F' ;
 (* ── Placeholders ── *)
 
 placeholder     = '{' , ph-body , '}' ;
+
+terminal-only   = '{{' , ph-body , '}}' ;
 
 ph-body         = path-ph
                 | line-ph
@@ -102,8 +104,8 @@ DIGIT           = '0'-'9' ;
 
 ## Dispatch table
 
-After `{`, the parser determines the placeholder kind from the **first
-character**:
+After the opening `{` or `{{`, the parser determines the placeholder kind
+from the first character of the body:
 
 | First char | Kind           | Examples                |
 |------------|----------------|-------------------------|
@@ -116,6 +118,9 @@ character**:
 | `0`–`9`    | repeat-fixed   | `{3*─}` `{40*=}`       |
 | other      | **error**      |                         |
 
+The doubled form expands like the single form when stdout is a terminal and
+is omitted otherwise. Both forms are validated even when stdout is redirected.
+
 ## Escape context
 
 Escapes behave differently at the top level vs inside placeholders:
@@ -124,17 +129,22 @@ Escapes behave differently at the top level vs inside placeholders:
 - **Inside placeholders**: only `\}` (literal `}`) and `\\` (literal `\`).
   A bare `\` before any other character is kept as a literal `\`.
 
-## Default separator
+## Built-in heading
 
 ```
-\R─── {} ({#C} shown / {#T} total) {-3*─}\R
+\R─── {} ({#C} shown / {#T} total){{1* }}{{-3*─}}\R
 ```
 
-Renders as:
+On a terminal, the heading includes an expanding right border:
 
 ```
-                            ← blank line
+
 ─── filename.txt (42 shown / 100 total) ─────────────
-    fixed left prefix, path with line counts, expanding right rule
-                            ← blank line
+```
+
+When stdout is redirected, the right border and its leading space are omitted:
+
+```text
+
+─── filename.txt (42 shown / 100 total)
 ```

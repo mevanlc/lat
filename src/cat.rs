@@ -1,4 +1,5 @@
 use crate::line_range::RangeSet;
+use crate::template::{Template, error_heading};
 use memchr::memchr2;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, ErrorKind, Read, Write};
@@ -18,6 +19,12 @@ pub struct OutputOptions {
     pub show_ends: bool,
     pub show_nonprint: bool,
     pub list_dirs: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct TerminalOutput {
+    pub width: usize,
+    pub is_tty: bool,
 }
 
 impl OutputOptions {
@@ -298,17 +305,17 @@ fn error_banner(
     display_path: &Path,
     absolute_paths: bool,
     path_separator: Option<&str>,
-    terminal_width: Option<usize>,
+    terminal: TerminalOutput,
 ) -> Option<String> {
     if !inline {
         return None;
     }
-    let tmpl = crate::template::Template::parse(&crate::template::error_separator(msg)).ok()?;
+    let tmpl = Template::parse(&error_heading(msg), terminal.is_tty).ok()?;
     Some(tmpl.render(
         display_path,
         absolute_paths,
         path_separator,
-        terminal_width,
+        Some(terminal.width),
         None,
         None,
     ))
@@ -706,10 +713,10 @@ pub struct CatOutcome {
 pub fn cat_files(
     files: &[(std::path::PathBuf, Option<RangeSet>)],
     options: &OutputOptions,
-    separator: Option<&crate::template::Template>,
+    heading: Option<&Template>,
     absolute_paths: bool,
     path_separator: Option<&str>,
-    terminal_width: Option<usize>,
+    terminal: TerminalOutput,
     inline_errors: bool,
 ) -> CatOutcome {
     let stdout = io::stdout();
@@ -718,7 +725,7 @@ pub fn cat_files(
     let mut error_count = 0usize;
     let mut warnings: Vec<String> = Vec::new();
     let mut stderr_errors: Vec<String> = Vec::new();
-    let needs_lines = separator.is_some_and(|t| t.has_line_placeholders());
+    let needs_lines = heading.is_some_and(|t| t.has_line_placeholders());
 
     for (path, ranges) in files {
         let is_stdin = is_stdin_path(path);
@@ -740,7 +747,7 @@ pub fn cat_files(
                     display_path,
                     absolute_paths,
                     path_separator,
-                    terminal_width,
+                    terminal,
                 ) {
                     Some(banner) if writer.write_all(banner.as_bytes()).is_ok() => {}
                     _ => stderr_errors.push(format!("{}: {msg}", path.display())),
@@ -793,7 +800,7 @@ pub fn cat_files(
                         display_path,
                         absolute_paths,
                         path_separator,
-                        terminal_width,
+                        terminal,
                     ) {
                         Some(banner) if writer.write_all(banner.as_bytes()).is_ok() => {}
                         _ => stderr_errors.push(format!("{}: {msg}", path.display())),
@@ -810,9 +817,9 @@ pub fn cat_files(
             resolved.as_ref().or(ranges.as_ref())
         };
 
-        // Render separator before file content (the probe above succeeded,
+        // Render the heading before file content (the probe above succeeded,
         // so the input is known to be readable)
-        if let Some(tmpl) = separator {
+        if let Some(tmpl) = heading {
             let suffix = if is_dir { Some("/") } else { None };
 
             let line_info = if needs_lines {
@@ -861,7 +868,7 @@ pub fn cat_files(
                 display_path,
                 absolute_paths,
                 path_separator,
-                terminal_width,
+                Some(terminal.width),
                 suffix,
                 line_info.as_ref(),
             );
@@ -888,7 +895,7 @@ pub fn cat_files(
             )
         };
         if let Err(msg) = result {
-            // Mid-read errors always go to stderr: the file's separator (or
+            // Mid-read errors always go to stderr: the file's heading (or
             // partial content) has already been written.
             error_count += 1;
             stderr_errors.push(msg);

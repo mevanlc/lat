@@ -7,6 +7,7 @@ use cat::{NumberingMode, OutputOptions};
 use clap::{ArgAction, CommandFactory, Parser, ValueEnum};
 use line_range::{LineRange, RangeSet};
 use std::ffi::OsString;
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use template::Template;
 
@@ -15,7 +16,7 @@ const RANGE_SUFFIX_FORMS: &str = "range suffix must be @N, @START:END, @:END, or
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ErrorMode {
-    /// Report unreadable inputs as separator banners in the output
+    /// Report unreadable inputs as error banners in the output
     Banner,
     /// Report unreadable inputs on standard error, like cat
     Stderr,
@@ -28,7 +29,7 @@ enum ErrorMode {
     about = "cat with extras",
     long_about = "Concatenate FILE(s) to standard output, like cat(1).\n\n\
         In addition to common cat flags, lat can filter output to specific line \
-        ranges and print a configurable separator before each file.",
+        ranges and print a configurable heading before each file.",
     args_override_self = true,
     after_long_help = "\
 LINE RANGES:
@@ -78,9 +79,12 @@ ERRORS:
   for cat-style reporting on standard error. Mid-read and usage errors
   always go to stderr.
 
-SEPARATOR TEMPLATES:
-  The default template is: \\R─── {} ({#C} shown / {#T} total) {-3*─}\\R
-  (blank line, fixed separator prefix, filename with line counts, expanding rule)
+HEADING TEMPLATES:
+  The default template is: \\R─── {} ({#C} shown / {#T} total){{1* }}{{-3*─}}\\R
+  It prints a blank line, a filename with line counts, and a right border on a terminal.
+
+  Doubled braces make any placeholder terminal-only. For example, {{/}} expands
+  like {/} on a terminal and is omitted when stdout is redirected.
 
   Path placeholders:
     {}    Full path          {/}   Basename
@@ -101,7 +105,7 @@ SEPARATOR TEMPLATES:
   Escapes: \\a \\b \\f \\n \\r \\t \\v \\\\ \\{ \\uNNNN \\R (platform newline)
   Inside placeholders: \\} for literal }, \\\\ for literal \\
 
-  Standard input is shown as <stdin> in separators. For portable ranged stdin,
+  Standard input is shown as <stdin> in headings. For portable ranged stdin,
   prefer -@RANGE or @RANGE. On Unix, /dev/stdin and /dev/fd/0 are also treated
   as aliases for -."
 )]
@@ -111,12 +115,12 @@ struct Args {
     files: Vec<PathBuf>,
 
     // --- lat-specific ---
-    /// Disable implicit -RFDn (act as plain cat)
+    /// Act as plain cat
     #[arg(
         short = 'C',
         long = "cat",
         long_help = "By default, lat implicitly enables -R (per-file @RANGE syntax), \
-            -F (filename separators), -D (directory listing), and -n (line numbering), \
+            --heading (file headings), -D (directory listing), and -n (line numbering), \
             and reports unreadable inputs as error banners (see --errors). \
             Use -C to disable these defaults; each can still be re-enabled explicitly \
             (e.g. -C -n for plain cat with line numbers)."
@@ -159,35 +163,36 @@ struct Args {
             an error when passed the path to a directory. Lat will display the \
             directory in a manner similar to how it displays files, with the \
             \"content\" being roughly equivalent to default `ls -1F <dir>`. \
-            Separator counts report the number of entries emitted. \
+            Heading counts report the number of entries emitted. \
             With -r or -R, line ranges are ignored for directories and lat prints a warning. \
             On by default (see -C)."
     )]
     dir_mode: bool,
 
-    /// Show filename separator before each file
+    /// Show headings, optionally with a custom template
     #[arg(
-        short = 'F',
-        long = "show-filename",
-        long_help = "Show a filename separator before each file. Enabled by default \
-            in lat mode (see -C)."
-    )]
-    show_filename: bool,
-
-    /// Separator template (implies -F, see --help)
-    #[arg(
-        short = 'S',
-        long = "separator",
+        long,
         value_name = "TEMPLATE",
-        long_help = "Set separator template (implies -F). See SEPARATOR TEMPLATES."
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = template::DEFAULT_HEADING,
+        overrides_with = "no_heading",
+        long_help = "Show a heading before each file. Use --heading=TEMPLATE to set a \
+            custom template. A bare --heading selects the built-in template. Headings \
+            are enabled by default in lat mode (see -C). The last heading flag wins. \
+            See HEADING TEMPLATES."
     )]
-    separator: Option<String>,
+    heading: Option<String>,
 
-    /// Use absolute paths in separator placeholders
+    /// Hide file headings
+    #[arg(long, overrides_with = "heading")]
+    no_heading: bool,
+
+    /// Use absolute paths in heading placeholders
     #[arg(
         short = 'B',
         long = "absolute-paths",
-        long_help = "Use absolute paths when expanding separator path placeholders \
+        long_help = "Use absolute paths when expanding heading path placeholders \
             like {} and {/}. By default, placeholders use the original path \
             string from the command line."
     )]
@@ -200,10 +205,10 @@ struct Args {
         value_enum,
         long_help = "Where to report errors for inputs that cannot be read \
             (missing files, permission denied, and similar). 'banner' prints \
-            the error as a separator banner on stdout, in the file's position \
+            the error as a banner on stdout, in the file's position \
             in the output; 'stderr' prints errors to standard error after all \
             output, like cat. The default is banner in lat mode and stderr \
-            with -C. banner requires separators; when separators are disabled, \
+            with -C. banner requires headings; when headings are disabled, \
             errors fall back to stderr. The exit status is non-zero either \
             way. Errors that occur mid-read, and usage errors, always go to \
             stderr."
@@ -215,7 +220,7 @@ struct Args {
         long = "path-separator",
         value_name = "STRING",
         long_help = "Replace the OS path separator (e.g. \\ on Windows, / on Unix) \
-            with STRING when expanding separator path placeholders. This only affects \
+            with STRING when expanding heading path placeholders. This only affects \
             placeholder output, not file lookup."
     )]
     path_separator: Option<String>,
@@ -394,14 +399,11 @@ fn push_unique(seen: &mut Vec<SeenFlag>, flag: SeenFlag) {
 }
 
 fn short_takes_value(short: char) -> bool {
-    matches!(short, 'r' | 'S')
+    short == 'r'
 }
 
 fn long_takes_value(long: &str) -> bool {
-    matches!(
-        long,
-        "line-range" | "separator" | "path-separator" | "errors"
-    )
+    matches!(long, "line-range" | "path-separator" | "errors")
 }
 
 fn find_arg<'a>(cmd: &'a clap::Command, flag: &SeenFlag) -> Option<&'a clap::Arg> {
@@ -500,9 +502,7 @@ fn maybe_print_help_plus_flag_details_then_exit() {
                 }
 
                 if short_takes_value(ch) {
-                    if chars.peek().is_some() {
-                        // Attached value: e.g. -Sfoo, -r1:10. Don't interpret the rest as flags.
-                    } else if i + 1 < argv.len() {
+                    if chars.peek().is_none() && i + 1 < argv.len() {
                         consumed = 2;
                     }
                     break;
@@ -635,14 +635,10 @@ fn main() {
             .collect()
     };
 
-    // Parse separator template
-    let show_filename = args.show_filename || implicit_lat || args.separator.is_some();
-    let separator_template = if show_filename {
-        let tmpl_str = args
-            .separator
-            .as_deref()
-            .unwrap_or(template::DEFAULT_SEPARATOR);
-        match Template::parse(tmpl_str) {
+    let stdout_is_tty = io::stdout().is_terminal();
+    let heading_template = if !args.no_heading && (implicit_lat || args.heading.is_some()) {
+        let tmpl_str = args.heading.as_deref().unwrap_or(template::DEFAULT_HEADING);
+        match Template::parse(tmpl_str, stdout_is_tty) {
             Ok(t) => Some(t),
             Err(e) => {
                 eprintln!("lat: {e}");
@@ -688,21 +684,24 @@ fn main() {
 
     // Error banners are a lat-mode default; -C opts into cat-conformant
     // stderr reporting. Either default can be overridden with --errors,
-    // but banners need separators to live in.
+    // but inline banners require headings.
     let error_mode = args.errors.unwrap_or(if implicit_lat {
         ErrorMode::Banner
     } else {
         ErrorMode::Stderr
     });
-    let inline_errors = error_mode == ErrorMode::Banner && separator_template.is_some();
+    let inline_errors = error_mode == ErrorMode::Banner && heading_template.is_some();
 
     let outcome = cat::cat_files(
         &files_with_ranges,
         &options,
-        separator_template.as_ref(),
+        heading_template.as_ref(),
         args.absolute_paths,
         args.path_separator.as_deref(),
-        Some(terminal_width),
+        cat::TerminalOutput {
+            width: terminal_width,
+            is_tty: stdout_is_tty,
+        },
         inline_errors,
     );
 
